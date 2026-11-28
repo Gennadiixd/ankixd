@@ -123,5 +123,14 @@ function migrate(db: Database.Database) {
     (db.prepare(`PRAGMA table_info(cards)`).all() as { name: string }[]).map((column) => column.name),
   );
   if (!cardColumns.has("suspended")) db.exec(`ALTER TABLE cards ADD COLUMN suspended INTEGER NOT NULL DEFAULT 0`);
+  if (!cardColumns.has("back_due_at")) db.exec(`ALTER TABLE cards ADD COLUMN back_due_at TEXT`);
+  if (!cardColumns.has("back_state")) db.exec(`ALTER TABLE cards ADD COLUMN back_state INTEGER`);
+  if (!cardColumns.has("back_fsrs_json")) db.exec(`ALTER TABLE cards ADD COLUMN back_fsrs_json TEXT`);
+  const logColumns = new Set(
+    (db.prepare(`PRAGMA table_info(review_logs)`).all() as { name: string }[]).map((column) => column.name),
+  );
+  if (!logColumns.has("direction")) {
+    db.exec(`ALTER TABLE review_logs ADD COLUMN direction TEXT NOT NULL DEFAULT 'front'`);
+  }
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_name ON users(name COLLATE NOCASE)`);
 }

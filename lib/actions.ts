@@ -250,12 +250,12 @@ export async function unsuspendDeck(formData: FormData) {
   redirect(`/decks/${deckId}`);
 }
 
-export async function gradePreview(cardId: number) {
-  return await repo.gradePreview(cardId);
+export async function gradePreview(cardId: number, direction: "front" | "back") {
+  return await repo.gradePreview(cardId, direction);
 }
 
-export async function reviewCard(cardId: number, rating: 1 | 3) {
-  return await repo.reviewCard(cardId, rating);
+export async function reviewCard(cardId: number, rating: 1 | 3, direction: "front" | "back") {
+  return await repo.reviewCard(cardId, rating, direction);
 }
 
 export async function undoReview(logId: number) {

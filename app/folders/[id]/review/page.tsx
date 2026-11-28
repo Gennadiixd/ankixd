@@ -8,25 +8,40 @@ import { ReviewSession } from "@/components/review-session";
 import { PageHeader, Shell } from "@/components/shell";
 import { buttonVariants } from "@/components/ui/button";
 import { getFolderReviewSession } from "@/lib/repo";
+import { parseReviewMode } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-export default function FolderReviewPage({ params }: { params: Promise<{ id: string }> }) {
+export default function FolderReviewPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ dir?: string }>;
+}) {
   return (
     <Suspense fallback={<Loading />}>
-      <FolderReviewBody params={params} />
+      <FolderReviewBody params={params} searchParams={searchParams} />
     </Suspense>
   );
 }
 
-async function FolderReviewBody({ params }: { params: Promise<{ id: string }> }) {
+async function FolderReviewBody({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ dir?: string }>;
+}) {
   await connection();
   const { id: rawId } = await params;
+  const { dir } = await searchParams;
+  const mode = parseReviewMode(dir);
   const id = Number(rawId);
   if (!Number.isInteger(id)) notFound();
-  const session = await getFolderReviewSession(id);
+  const session = await getFolderReviewSession(id, mode);
   if (!session) notFound();
 
-  if (session.cards.length === 0) {
+  if (mode && session.cards.length === 0) {
     return (
       <Shell>
         <PageHeader title={session.folder.name} icon={<Folder className="size-6" aria-hidden />} />
@@ -40,9 +55,12 @@ async function FolderReviewBody({ params }: { params: Promise<{ id: string }> })
 
   return (
     <ReviewSession
+      key={mode ?? "choose"}
       deckId={id}
       deckName={session.folder.name}
       initialCards={session.cards}
+      mode={mode}
+      choosePath={`/folders/${id}/review`}
       titleHref="/"
       doneHref="/"
       doneLabel="К списку"

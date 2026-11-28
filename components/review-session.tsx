@@ -7,11 +7,56 @@ import { FieldView } from "@/components/field-view";
 import { Button } from "@/components/ui/button";
 import { gradePreview, reviewCard, suspendCard, undoReview, unsuspendCard } from "@/lib/actions";
 import { formatInterval } from "@/lib/format";
-import type { GradePreview, SessionCard } from "@/lib/types";
+import type { GradePreview, ReviewMode, SessionCard } from "@/lib/types";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 const SHORT_WAIT_MS = 15 * 60 * 1000;
+
+const MODES: { id: ReviewMode; label: string }[] = [
+  { id: "front", label: "Лицо → оборот" },
+  { id: "back", label: "Оборот → лицо" },
+  { id: "both", label: "Оба" },
+];
+
+type CardDirection = "front" | "back";
+
+type QueueCard = SessionCard & {
+  key: string;
+  direction: CardDirection;
+};
+
+function buildQueue(cards: SessionCard[], mode: ReviewMode): QueueCard[] {
+  const directed = (card: SessionCard, direction: CardDirection): QueueCard => ({
+    ...card,
+    direction,
+    key: `${card.id}:${direction}`,
+  });
+  const fronts = cards
+    .filter((card) => card.dueFront)
+    .sort((a, b) => a.frontOrder - b.frontOrder)
+    .map((card) => directed(card, "front"));
+  const backs = cards
+    .filter((card) => card.dueBack)
+    .sort((a, b) => a.backOrder - b.backOrder)
+    .map((card) => directed(card, "back"));
+  if (mode === "front") return fronts;
+  if (mode === "back") return backs;
+  return [...fronts, ...backs];
+}
+
+function present(card: QueueCard) {
+  const question = card.direction === "front" ? card.front : card.back;
+  const answer = card.direction === "front" ? card.back : card.front;
+  return {
+    prompt: question[0] ?? null,
+    answer: answer[0] ?? null,
+    extra: [...question.slice(1), ...answer.slice(1), ...card.extra],
+    emptyPrompt: card.direction === "front" ? "На лице карточки пусто" : "На обороте пусто",
+    emptyAnswer: card.direction === "front" ? "На обороте пусто" : "На лице карточки пусто",
+    label: card.direction === "front" ? "Лицо → оборот" : "Оборот → лицо",
+  };
+}
 
 export function ReviewSession({
   deckId,
@@ -19,6 +64,9 @@ export function ReviewSession({
   tagLabel,
   initialCards,
   suspended = false,
+  mode,
+  choosePath,
+  tagsQuery,
   titleHref = `/decks/${deckId}`,
   doneHref = `/decks/${deckId}`,
   doneLabel = "К колоде",
@@ -28,17 +76,20 @@ export function ReviewSession({
   tagLabel?: string;
   initialCards: SessionCard[];
   suspended?: boolean;
+  mode: ReviewMode | null;
+  choosePath: string;
+  tagsQuery?: string;
   titleHref?: string;
   doneHref?: string;
   doneLabel?: string;
 }) {
-  const [queue, setQueue] = useState(initialCards);
-  const [deferred, setDeferred] = useState<{ dueAt: number; card: SessionCard }[]>([]);
+  const [queue, setQueue] = useState<QueueCard[]>(() => (mode ? buildQueue(initialCards, mode) : []));
+  const [deferred, setDeferred] = useState<{ dueAt: number; card: QueueCard }[]>([]);
   const [revealed, setRevealed] = useState(false);
   const [preview, setPreview] = useState<GradePreview | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [undo, setUndo] = useState<{ logId: number; card: SessionCard } | null>(null);
+  const [undo, setUndo] = useState<{ logId: number; card: QueueCard } | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const saving = useRef(new Set<number>());
 
@@ -57,8 +108,8 @@ export function ReviewSession({
     if (ready.length === 0) return;
     setDeferred((items) => items.filter((item) => item.dueAt > now));
     setQueue((items) => {
-      const ids = new Set(items.map((card) => card.id));
-      return [...items, ...ready.map((item) => item.card).filter((card) => !ids.has(card.id))];
+      const keys = new Set(items.map((card) => card.key));
+      return [...items, ...ready.map((item) => item.card).filter((card) => !keys.has(card.key))];
     });
   }, [deferred, now]);
 
@@ -66,7 +117,7 @@ export function ReviewSession({
     if (!current) return;
     let cancelled = false;
     setPreview(null);
-    gradePreview(current.id).then(
+    gradePreview(current.id, current.direction).then(
       (value) => {
         if (!cancelled) setPreview(value);
       },
@@ -85,23 +136,23 @@ export function ReviewSession({
     saving.current.add(card.id);
     setError(null);
     setRevealed(false);
-    setQueue((items) => items.filter((item) => item.id !== card.id));
+    setQueue((items) => items.filter((item) => item.key !== card.key));
     try {
-      const result = await reviewCard(card.id, rating);
+      const result = await reviewCard(card.id, rating, card.direction);
       setUndo({ logId: result.logId, card });
       const dueAt = result.dueAt;
       const dueSoon = dueAt <= Date.now() + 1000;
       const returnThisSession = dueAt <= Date.now() + SHORT_WAIT_MS;
       if (dueSoon) {
-        setQueue((items) => (items.some((item) => item.id === card.id) ? items : [...items, card]));
+        setQueue((items) => (items.some((item) => item.key === card.key) ? items : [...items, card]));
       } else if (returnThisSession) {
         setDeferred((items) =>
-          items.some((item) => item.card.id === card.id) ? items : [...items, { dueAt, card }],
+          items.some((item) => item.card.key === card.key) ? items : [...items, { dueAt, card }],
         );
       }
     } catch (caught) {
-      setQueue((items) => [card, ...items.filter((item) => item.id !== card.id)]);
-      setDeferred((items) => items.filter((item) => item.card.id !== card.id));
+      setQueue((items) => [card, ...items.filter((item) => item.key !== card.key)]);
+      setDeferred((items) => items.filter((item) => item.card.key !== card.key));
       setError(caught instanceof Error ? caught.message : "Не удалось сохранить ответ");
     } finally {
       saving.current.delete(card.id);
@@ -110,6 +161,7 @@ export function ReviewSession({
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
+      if (!current) return;
       const target = event.target;
       if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
       if (!revealed && (event.key === " " || event.key === "Enter")) {
@@ -132,8 +184,8 @@ export function ReviewSession({
     try {
       await undoReview(undo.logId);
       const card = undo.card;
-      setQueue((items) => [card, ...items.filter((item) => item.id !== card.id)]);
-      setDeferred((items) => items.filter((item) => item.card.id !== card.id));
+      setQueue((items) => [card, ...items.filter((item) => item.key !== card.key)]);
+      setDeferred((items) => items.filter((item) => item.card.key !== card.key));
       setUndo(null);
       setRevealed(false);
     } catch (caught) {
@@ -146,6 +198,8 @@ export function ReviewSession({
   async function parkCurrent() {
     if (!current || saving.current.has(current.id)) return;
     const card = current;
+    const queued = queue.filter((item) => item.id === card.id);
+    const waiting = deferred.filter((item) => item.card.id === card.id);
     saving.current.add(card.id);
     setError(null);
     setRevealed(false);
@@ -155,11 +209,20 @@ export function ReviewSession({
       if (suspended) await unsuspendCard(card.id);
       else await suspendCard(card.id);
     } catch (caught) {
-      setQueue((items) => [card, ...items.filter((item) => item.id !== card.id)]);
+      setQueue((items) => [...queued, ...items.filter((item) => item.id !== card.id)]);
+      setDeferred((items) => [...waiting, ...items.filter((item) => item.card.id !== card.id)]);
       setError(caught instanceof Error ? caught.message : suspended ? "Не удалось вернуть карточку" : "Не удалось отложить карточку");
     } finally {
       saving.current.delete(card.id);
     }
+  }
+
+  function chooseHref(next: ReviewMode) {
+    const params = new URLSearchParams();
+    if (suspended) params.set("suspended", "1");
+    if (tagsQuery) params.set("tags", tagsQuery);
+    params.set("dir", next);
+    return `${choosePath}?${params.toString()}`;
   }
 
   function shuffleQueue() {
@@ -177,6 +240,12 @@ export function ReviewSession({
   }
 
   const nearest = deferred.reduce((min, item) => Math.min(min, item.dueAt), Number.POSITIVE_INFINITY);
+  const view = current ? present(current) : null;
+  const toolCount = 1 + (undo ? 1 : 0) + (queue.length > 1 ? 1 : 0);
+  const toolClass = cn(
+    "flex cursor-pointer items-center justify-center px-2 py-2.5 text-center text-xs leading-tight whitespace-normal hover:bg-muted",
+    toolCount === 1 ? "h-11 flex-row gap-1.5" : "flex-col gap-1",
+  );
 
   return (
     <div className="mx-auto flex min-h-full w-full max-w-lg flex-col gap-5 px-4 py-6">
@@ -187,7 +256,7 @@ export function ReviewSession({
             {deckName}
           </Link>
           <p className="mt-1 text-sm">
-            {current ? `Осталось ${remaining}` : "Сессия"}
+            {mode === null ? "Выберите порядок" : current ? `Осталось ${remaining}` : "Сессия"}
             {tagLabel ? ` · ${tagLabel}` : ""}
           </p>
         </div>
@@ -198,31 +267,50 @@ export function ReviewSession({
         ) : null}
       </header>
 
-      {error ? <p className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p> : null}
+      {mode === null ? (
+        <div className="flex flex-col gap-2">
+          {MODES.map((item) => (
+            <Link key={item.id} href={chooseHref(item.id)} className={cn(buttonVariants({ variant: "outline" }), "h-12")}>
+              {item.label}
+            </Link>
+          ))}
+          <p className="text-sm text-muted-foreground">
+            «Оба» берёт стороны, которым пришёл срок. Лицо и оборот запоминаются отдельно и не сдвигают срок друг другу.
+          </p>
+        </div>
+      ) : null}
+
+      {mode !== null && error ? <p className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p> : null}
 
       {current ? (
         <div className="flex flex-1 flex-col gap-5">
           <div className="flex flex-col gap-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
-            {current.front.length > 0 ? (
-              current.front.map((field, index) => <FieldView key={field.name} field={field} prominent={index === 0} />)
+            {mode === "both" && view ? <p className="text-xs text-muted-foreground">{view.label}</p> : null}
+            {view?.prompt ? (
+              <FieldView field={view.prompt} prominent />
             ) : (
-              <p className="text-muted-foreground">На лице карточки пусто</p>
+              <p className="text-muted-foreground">{view?.emptyPrompt}</p>
             )}
             {current.tags.length > 0 ? (
               <p className="text-xs text-muted-foreground">{current.tags.join(" · ")}</p>
             ) : null}
-            {revealed ? (
+            {revealed && view ? (
               <div className="flex flex-col gap-4 border-t pt-4">
-                {current.back.length > 0 ? (
-                  current.back.map((field, index) => (
-                    <FieldView key={field.name} field={field} prominent={index === 0} />
-                  ))
+                {view.answer ? (
+                  <FieldView field={view.answer} prominent />
                 ) : (
-                  <p className="text-muted-foreground">На обороте пусто</p>
+                  <p className="text-muted-foreground">{view.emptyAnswer}</p>
                 )}
               </div>
             ) : null}
           </div>
+          {revealed && view && view.extra.length > 0 ? (
+            <div className="flex flex-col gap-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
+              {view.extra.map((field, index) => (
+                <FieldView key={`${field.name}-${index}`} field={field} />
+              ))}
+            </div>
+          ) : null}
 
           {revealed ? (
             <div className="grid grid-cols-2 gap-2">
@@ -246,42 +334,46 @@ export function ReviewSession({
               Показать ответ
             </Button>
           )}
-          {undo && queue.length > 1 ? (
-            <div className="grid grid-cols-2 gap-2">
-              <Button
+          <div
+            className={cn(
+              "grid overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10",
+              toolCount === 3 ? "grid-cols-3" : toolCount === 2 ? "grid-cols-2" : "grid-cols-1",
+            )}
+          >
+            {undo ? (
+              <button
                 type="button"
-                variant="outline"
-                className="h-auto min-h-12 whitespace-normal px-3 py-2 text-center leading-tight"
+                className={cn(toolClass, "border-r border-foreground/10")}
                 onClick={() => void undoLast()}
               >
-                <Undo2 aria-hidden />
+                <Undo2 className="size-4" aria-hidden />
                 Отменить последний ответ
-              </Button>
-              <Button type="button" variant="outline" className="h-12" onClick={shuffleQueue}>
-                <Shuffle aria-hidden />
+              </button>
+            ) : null}
+            {queue.length > 1 ? (
+              <button
+                type="button"
+                className={cn(toolClass, "border-r border-foreground/10")}
+                onClick={shuffleQueue}
+              >
+                <Shuffle className="size-4" aria-hidden />
                 Перемешать
-              </Button>
-            </div>
-          ) : undo ? (
-            <Button type="button" variant="outline" className="h-12" onClick={() => void undoLast()}>
-              <Undo2 aria-hidden />
-              Отменить последний ответ
-            </Button>
-          ) : queue.length > 1 ? (
-            <Button type="button" variant="outline" className="h-12" onClick={shuffleQueue}>
-              <Shuffle aria-hidden />
-              Перемешать очередь
-            </Button>
-          ) : null}
-          <Button type="button" variant="outline" className="h-12" onClick={() => void parkCurrent()}>
-            {suspended ? <ArchiveRestore aria-hidden /> : <Pause aria-hidden />}
-            {suspended ? "Вернуть в колоду" : "Отложить"}
-          </Button>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={toolClass}
+              onClick={() => void parkCurrent()}
+            >
+              {suspended ? <ArchiveRestore className="size-4" aria-hidden /> : <Pause className="size-4" aria-hidden />}
+              {suspended ? "Вернуть в колоду" : "Отложить"}
+            </button>
+          </div>
           <p className="hidden text-xs text-muted-foreground sm:block">
             Пробел показывает ответ. Затем 1 — не вспомнил, 2 — вспомнил.
           </p>
         </div>
-      ) : (
+      ) : mode !== null ? (
         <div className="flex flex-col gap-3">
           <p className="text-base">На сейчас всё.</p>
           {Number.isFinite(nearest) ? (
@@ -297,7 +389,7 @@ export function ReviewSession({
             {doneLabel}
           </Link>
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

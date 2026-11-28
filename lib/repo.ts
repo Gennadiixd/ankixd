@@ -7,7 +7,7 @@ import { forgetImages, imageIdsIn, sweepAbandonedImages } from "@/lib/images";
 import { renderRichText } from "@/lib/html";
 import { previewGrades, readyScheduler, reviveCard, scheduleCard, toStored } from "@/lib/scheduler";
 import { parseTagList } from "@/lib/tags";
-import type { FieldKind, FieldSide, SessionCard, ShownField } from "@/lib/types";
+import type { CardDirection, FieldKind, FieldSide, ReviewMode, SessionCard, ShownField } from "@/lib/types";
 import { buildAlgoXml, parseAlgoXml } from "@/lib/xml";
 
 type DeckRow = {
@@ -31,6 +31,9 @@ type CardRow = {
   due_at: string;
   state: number;
   fsrs_json: string;
+  back_due_at: string;
+  back_state: number;
+  back_fsrs_json: string;
 };
 
 export type FolderItem = { id: number; name: string };
@@ -311,7 +314,7 @@ async function requireCard(cardId: number) {
   const userId = await requireUserId();
   const card = getDb()
     .prepare(
-      `SELECT c.id, c.deck_id, c.due_at, c.state, c.fsrs_json
+      `SELECT c.id, c.deck_id, c.due_at, c.state, c.fsrs_json, c.back_due_at, c.back_state, c.back_fsrs_json
        FROM cards c
        JOIN decks d ON d.id = c.deck_id
        WHERE c.id = ? AND d.user_id = ?`,
@@ -325,14 +328,27 @@ export async function createCard(deckId: number, byFieldId: Record<string, strin
   const deck = await requireDeck(deckId);
   const fields = listFieldRows(deck.id);
   if (fields.length === 0) throw new AppError("Сначала добавьте поле");
-  const now = new Date();
   const fsrs = await readyScheduler();
-  const stored = toStored(fsrs.newCard({ now }) as Parameters<typeof toStored>[0]);
+  const now = new Date();
+  const front = toStored(fsrs.newCard({ now }) as Parameters<typeof toStored>[0]);
+  const back = toStored(fsrs.newCard({ now }) as Parameters<typeof toStored>[0]);
   const db = getDb();
   const cardId = db.transaction(() => {
     const result = db
-      .prepare(`INSERT INTO cards (deck_id, due_at, state, fsrs_json, created_at) VALUES (?, ?, ?, ?, ?)`)
-      .run(deck.id, stored.dueAt, stored.state, JSON.stringify(stored), now.toISOString());
+      .prepare(
+        `INSERT INTO cards (deck_id, due_at, state, fsrs_json, back_due_at, back_state, back_fsrs_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        deck.id,
+        front.dueAt,
+        front.state,
+        JSON.stringify(front),
+        back.dueAt,
+        back.state,
+        JSON.stringify(back),
+        now.toISOString(),
+      );
     const createdId = Number(result.lastInsertRowid);
     saveValues(db, createdId, fields, byFieldId);
     replaceTags(db, deck.id, createdId, parseTagList(tagsInput));
@@ -421,12 +437,23 @@ export async function importAlgoXml(xml: string, folderId: number | null) {
       fieldIds.set(field.name, Number(result.lastInsertRowid));
     });
     const insertCard = db.prepare(
-      `INSERT INTO cards (deck_id, due_at, state, fsrs_json, created_at) VALUES (?, ?, ?, ?, ?)`,
+      `INSERT INTO cards (deck_id, due_at, state, fsrs_json, back_due_at, back_state, back_fsrs_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const insertValue = db.prepare(`INSERT INTO card_values (card_id, field_id, value) VALUES (?, ?, ?)`);
     for (const card of parsed.cards) {
-      const stored = toStored(fsrs.newCard({ now }) as Parameters<typeof toStored>[0]);
-      const cardResult = insertCard.run(deckId, stored.dueAt, stored.state, JSON.stringify(stored), now.toISOString());
+      const front = toStored(fsrs.newCard({ now }) as Parameters<typeof toStored>[0]);
+      const back = toStored(fsrs.newCard({ now }) as Parameters<typeof toStored>[0]);
+      const cardResult = insertCard.run(
+        deckId,
+        front.dueAt,
+        front.state,
+        JSON.stringify(front),
+        back.dueAt,
+        back.state,
+        JSON.stringify(back),
+        now.toISOString(),
+      );
       const cardId = Number(cardResult.lastInsertRowid);
       for (const [name, fieldId] of fieldIds) {
         const raw = card.values[name] ?? "";
@@ -475,9 +502,9 @@ function loadValues(cardIds: number[]) {
   return grouped;
 }
 
-function projectFields(fields: FieldRow[], values: Map<number, string>, side: "front" | "back"): ShownField[] {
+function projectFields(fields: FieldRow[], values: Map<number, string>, side: FieldSide): ShownField[] {
   return fields
-    .filter((field) => (side === "front" ? field.side !== "back" : field.side === "back"))
+    .filter((field) => field.side === side)
     .map((field) => {
       const value = values.get(field.id) ?? "";
       return {
@@ -488,6 +515,107 @@ function projectFields(fields: FieldRow[], values: Map<number, string>, side: "f
       };
     })
     .filter((field) => field.value.trim().length > 0);
+}
+
+function toSessionCard(
+  id: number,
+  fields: FieldRow[],
+  values: Map<number, string>,
+  tags: string[],
+  schedule: { dueFront: boolean; dueBack: boolean; frontOrder: number; backOrder: number },
+): SessionCard {
+  return {
+    id,
+    front: projectFields(fields, values, "front"),
+    back: projectFields(fields, values, "back"),
+    extra: projectFields(fields, values, "both"),
+    tags,
+    ...schedule,
+  };
+}
+
+let backSchedulesReady = false;
+
+async function ensureBackSchedules() {
+  if (backSchedulesReady) return;
+  const db = getDb();
+  const missing = db.prepare(`SELECT id FROM cards WHERE back_fsrs_json IS NULL`).all() as { id: number }[];
+  if (missing.length === 0) {
+    backSchedulesReady = true;
+    return;
+  }
+  const fsrs = await readyScheduler();
+  const now = new Date();
+  const update = db.prepare(
+    `UPDATE cards SET back_due_at = ?, back_state = ?, back_fsrs_json = ? WHERE id = ? AND back_fsrs_json IS NULL`,
+  );
+  db.transaction(() => {
+    for (const row of missing) {
+      const stored = toStored(fsrs.newCard({ now }) as Parameters<typeof toStored>[0]);
+      update.run(stored.dueAt, stored.state, JSON.stringify(stored), row.id);
+    }
+  })();
+  backSchedulesReady = true;
+}
+
+function listDue(
+  direction: CardDirection,
+  scope: { deckId: number } | { folderId: number; userId: number },
+  tags: string[],
+  suspended: boolean,
+  now: string,
+) {
+  const dueColumn = direction === "back" ? "c.back_due_at" : "c.due_at";
+  const stateColumn = direction === "back" ? "c.back_state" : "c.state";
+  const order = `ORDER BY CASE ${stateColumn} WHEN 1 THEN 0 WHEN 3 THEN 0 WHEN 2 THEN 1 ELSE 2 END, ${dueColumn}, c.id`;
+  const deckScope = "deckId" in scope;
+  const from = deckScope ? `FROM cards c` : `FROM cards c JOIN decks d ON d.id = c.deck_id`;
+  const scopeSql = deckScope ? `c.deck_id = ?` : `d.folder_id = ? AND d.user_id = ?`;
+  const statusSql = suspended ? `c.suspended = 1` : `c.suspended = 0 AND ${dueColumn} <= ?`;
+  const tagSql =
+    !suspended && tags.length > 0
+      ? `AND EXISTS (
+           SELECT 1 FROM card_tags ct
+           JOIN tags t ON t.id = ct.tag_id
+           WHERE ct.card_id = c.id AND t.name IN (${tags.map(() => "?").join(",")})
+         )`
+      : "";
+  const scopeArgs = deckScope ? [scope.deckId] : [scope.folderId, scope.userId];
+  const statusArgs = suspended ? [] : [now];
+  const tagArgs = !suspended && tags.length > 0 ? tags : [];
+  return getDb()
+    .prepare(`SELECT c.id, c.deck_id AS deckId ${from} WHERE ${scopeSql} AND ${statusSql} ${tagSql} ${order}`)
+    .all(...scopeArgs, ...statusArgs, ...tagArgs) as { id: number; deckId: number }[];
+}
+
+async function loadSessionCards(
+  scope: { deckId: number } | { folderId: number; userId: number },
+  tags: string[],
+  suspended: boolean,
+  mode: ReviewMode,
+) {
+  await ensureBackSchedules();
+  const now = new Date().toISOString();
+  const fronts = mode === "back" ? [] : listDue("front", scope, tags, suspended, now);
+  const backs = mode === "front" ? [] : listDue("back", scope, tags, suspended, now);
+  const frontOrder = new Map(fronts.map((row, index) => [row.id, index]));
+  const backOrder = new Map(backs.map((row, index) => [row.id, index]));
+  const deckById = new Map<number, number>();
+  for (const row of [...fronts, ...backs]) deckById.set(row.id, row.deckId);
+  const ids = [...deckById.keys()];
+  if (ids.length === 0) return [];
+  const fieldsByDeck = new Map<number, FieldRow[]>();
+  for (const deckId of new Set(deckById.values())) fieldsByDeck.set(deckId, listFieldRows(deckId));
+  const values = loadValues(ids);
+  const tagMap = loadTags(ids);
+  return ids.map((id) =>
+    toSessionCard(id, fieldsByDeck.get(deckById.get(id) ?? 0) ?? [], values.get(id) ?? new Map(), tagMap.get(id) ?? [], {
+      dueFront: frontOrder.has(id),
+      dueBack: backOrder.has(id),
+      frontOrder: frontOrder.get(id) ?? 0,
+      backOrder: backOrder.get(id) ?? 0,
+    }),
+  );
 }
 
 export async function getDeckPage(deckId: number) {
@@ -573,75 +701,23 @@ export async function getNewCardPage(deckId: number) {
   };
 }
 
-export async function getReviewSession(deckId: number, tags: string[], suspended = false) {
+export async function getReviewSession(deckId: number, tags: string[], suspended: boolean, mode: ReviewMode | null) {
   const deck = await findDeck(deckId);
   if (!deck) return null;
-  const now = new Date().toISOString();
-  const order = `ORDER BY CASE c.state WHEN 1 THEN 0 WHEN 3 THEN 0 WHEN 2 THEN 1 ELSE 2 END, c.due_at, c.id`;
-  const rows = (
-    suspended
-      ? getDb()
-          .prepare(`SELECT c.id FROM cards c WHERE c.deck_id = ? AND c.suspended = 1 ${order}`)
-          .all(deckId)
-      : tags.length === 0
-        ? getDb()
-            .prepare(`SELECT c.id FROM cards c WHERE c.deck_id = ? AND c.suspended = 0 AND c.due_at <= ? ${order}`)
-            .all(deckId, now)
-        : getDb()
-            .prepare(
-              `SELECT c.id FROM cards c
-               WHERE c.deck_id = ? AND c.suspended = 0 AND c.due_at <= ?
-               AND EXISTS (
-                 SELECT 1 FROM card_tags ct
-                 JOIN tags t ON t.id = ct.tag_id
-                 WHERE ct.card_id = c.id AND t.name IN (${tags.map(() => "?").join(",")})
-               )
-               ${order}`,
-            )
-            .all(deckId, now, ...tags)
-  ) as { id: number }[];
-  const fields = listFieldRows(deckId);
-  const values = loadValues(rows.map((row) => row.id));
-  const tagMap = loadTags(rows.map((row) => row.id));
-  const cards: SessionCard[] = rows.map((row) => ({
-    id: row.id,
-    front: projectFields(fields, values.get(row.id) ?? new Map(), "front"),
-    back: projectFields(fields, values.get(row.id) ?? new Map(), "back"),
-    tags: tagMap.get(row.id) ?? [],
-  }));
+  const cards = mode ? await loadSessionCards({ deckId }, suspended ? [] : tags, suspended, mode) : [];
   return {
     deck: { id: deck.id, name: deck.name },
     cards,
   };
 }
 
-export async function getFolderReviewSession(folderId: number) {
+export async function getFolderReviewSession(folderId: number, mode: ReviewMode | null) {
   const userId = await requireUserId();
   const folder = getDb()
     .prepare(`SELECT id, name FROM folders WHERE id = ? AND user_id = ?`)
     .get(folderId, userId) as FolderItem | undefined;
   if (!folder) return null;
-  const now = new Date().toISOString();
-  const order = `ORDER BY CASE c.state WHEN 1 THEN 0 WHEN 3 THEN 0 WHEN 2 THEN 1 ELSE 2 END, c.due_at, c.id`;
-  const rows = getDb()
-    .prepare(
-      `SELECT c.id, c.deck_id AS deckId
-       FROM cards c
-       JOIN decks d ON d.id = c.deck_id
-       WHERE d.folder_id = ? AND d.user_id = ? AND c.suspended = 0 AND c.due_at <= ?
-       ${order}`,
-    )
-    .all(folder.id, userId, now) as { id: number; deckId: number }[];
-  const deckIds = [...new Set(rows.map((row) => row.deckId))];
-  const fieldsByDeck = new Map(deckIds.map((id) => [id, listFieldRows(id)]));
-  const values = loadValues(rows.map((row) => row.id));
-  const tagMap = loadTags(rows.map((row) => row.id));
-  const cards: SessionCard[] = rows.map((row) => ({
-    id: row.id,
-    front: projectFields(fieldsByDeck.get(row.deckId) ?? [], values.get(row.id) ?? new Map(), "front"),
-    back: projectFields(fieldsByDeck.get(row.deckId) ?? [], values.get(row.id) ?? new Map(), "back"),
-    tags: tagMap.get(row.id) ?? [],
-  }));
+  const cards = mode ? await loadSessionCards({ folderId: folder.id, userId }, [], false, mode) : [];
   return { folder, cards };
 }
 
@@ -658,30 +734,45 @@ export async function unsuspendDeck(deckId: number) {
   getDb().prepare(`UPDATE cards SET suspended = 0 WHERE deck_id = ? AND suspended = 1`).run(deckId);
 }
 
-export async function reviewCard(cardId: number, rating: 1 | 3) {
+export async function reviewCard(cardId: number, rating: 1 | 3, direction: CardDirection) {
   if (rating !== 1 && rating !== 3) throw new AppError("Неизвестная оценка");
+  if (direction !== "front" && direction !== "back") throw new AppError("Неизвестная сторона");
+  await ensureBackSchedules();
   const card = await requireCard(cardId);
   const now = new Date();
-  const next = await scheduleCard(reviveCard(card.fsrs_json), rating, now);
+  const before = direction === "back" ? card.back_fsrs_json : card.fsrs_json;
+  const next = await scheduleCard(reviveCard(before), rating, now);
   const db = getDb();
   const logId = db.transaction(() => {
     const log = db
-      .prepare(`INSERT INTO review_logs (card_id, rating, reviewed_at, before_json) VALUES (?, ?, ?, ?)`)
-      .run(card.id, rating, now.toISOString(), card.fsrs_json);
-    db.prepare(`UPDATE cards SET due_at = ?, state = ?, fsrs_json = ? WHERE id = ?`).run(
-      next.dueAt,
-      next.state,
-      JSON.stringify(next),
-      card.id,
-    );
+      .prepare(`INSERT INTO review_logs (card_id, rating, reviewed_at, before_json, direction) VALUES (?, ?, ?, ?, ?)`)
+      .run(card.id, rating, now.toISOString(), before, direction);
+    if (direction === "back") {
+      db.prepare(`UPDATE cards SET back_due_at = ?, back_state = ?, back_fsrs_json = ? WHERE id = ?`).run(
+        next.dueAt,
+        next.state,
+        JSON.stringify(next),
+        card.id,
+      );
+    } else {
+      db.prepare(`UPDATE cards SET due_at = ?, state = ?, fsrs_json = ? WHERE id = ?`).run(
+        next.dueAt,
+        next.state,
+        JSON.stringify(next),
+        card.id,
+      );
+    }
     return Number(log.lastInsertRowid);
   })();
   return { logId, dueAt: new Date(next.dueAt).getTime(), deckId: card.deck_id };
 }
 
-export async function gradePreview(cardId: number) {
+export async function gradePreview(cardId: number, direction: CardDirection) {
+  if (direction !== "front" && direction !== "back") throw new AppError("Неизвестная сторона");
+  await ensureBackSchedules();
   const card = await requireCard(cardId);
-  return previewGrades(reviveCard(card.fsrs_json), new Date());
+  const json = direction === "back" ? card.back_fsrs_json : card.fsrs_json;
+  return previewGrades(reviveCard(json), new Date());
 }
 
 export async function undoReview(logId: number) {
@@ -689,13 +780,13 @@ export async function undoReview(logId: number) {
   const db = getDb();
   const log = db
     .prepare(
-      `SELECT l.id, l.card_id, l.before_json
+      `SELECT l.id, l.card_id, l.before_json, l.direction
        FROM review_logs l
        JOIN cards c ON c.id = l.card_id
        JOIN decks d ON d.id = c.deck_id
        WHERE l.id = ? AND d.user_id = ?`,
     )
-    .get(logId, userId) as { id: number; card_id: number; before_json: string } | undefined;
+    .get(logId, userId) as { id: number; card_id: number; before_json: string; direction: string } | undefined;
   if (!log) throw new AppError("Нечего отменять");
   const latest = db.prepare(`SELECT MAX(id) AS id FROM review_logs WHERE card_id = ?`).get(log.card_id) as {
     id: number;
@@ -703,12 +794,21 @@ export async function undoReview(logId: number) {
   if (latest.id !== log.id) throw new AppError("Можно отменить только последний ответ по этой карточке");
   const stored = JSON.parse(log.before_json) as { dueAt: string; state: number };
   db.transaction(() => {
-    db.prepare(`UPDATE cards SET due_at = ?, state = ?, fsrs_json = ? WHERE id = ?`).run(
-      stored.dueAt,
-      stored.state,
-      log.before_json,
-      log.card_id,
-    );
+    if (log.direction === "back") {
+      db.prepare(`UPDATE cards SET back_due_at = ?, back_state = ?, back_fsrs_json = ? WHERE id = ?`).run(
+        stored.dueAt,
+        stored.state,
+        log.before_json,
+        log.card_id,
+      );
+    } else {
+      db.prepare(`UPDATE cards SET due_at = ?, state = ?, fsrs_json = ? WHERE id = ?`).run(
+        stored.dueAt,
+        stored.state,
+        log.before_json,
+        log.card_id,
+      );
+    }
     db.prepare(`DELETE FROM review_logs WHERE id = ?`).run(log.id);
   })();
   return log.card_id;
