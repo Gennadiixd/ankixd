@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArchiveRestore, Eye, Layers, Pause, Shuffle, Undo2 } from "lucide-react";
+import { ArchiveRestore, Eye, Layers, Pause, Play, Shuffle, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FieldView } from "@/components/field-view";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,46 @@ import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 const SHORT_WAIT_MS = 15 * 60 * 1000;
+
+function formatReviewTime(ms: number) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const clock = [minutes, seconds].map((part) => String(part).padStart(2, "0")).join(":");
+  return hours > 0 ? `${hours}:${clock}` : clock;
+}
+
+function ReviewTimer() {
+  const elapsedRef = useRef(0);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [running, setRunning] = useState(true);
+
+  useEffect(() => {
+    if (!running) return;
+    const origin = Date.now() - elapsedRef.current;
+    const id = window.setInterval(() => {
+      const next = Date.now() - origin;
+      elapsedRef.current = next;
+      setElapsedMs(next);
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [running]);
+
+  return (
+    <div className="flex items-center justify-center gap-3 text-sm text-muted-foreground">
+      <span className="tabular-nums tracking-wide">{formatReviewTime(elapsedMs)}</span>
+      <button
+        type="button"
+        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2 hover:bg-muted hover:text-foreground"
+        onClick={() => setRunning((value) => !value)}
+      >
+        {running ? <Pause className="size-3.5" aria-hidden /> : <Play className="size-3.5" aria-hidden />}
+        {running ? "Пауза" : "Продолжить"}
+      </button>
+    </div>
+  );
+}
 
 const MODES: { id: ReviewMode; label: string }[] = [
   { id: "front", label: "Лицо → оборот" },
@@ -282,8 +322,10 @@ export function ReviewSession({
 
       {mode !== null && error ? <p className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p> : null}
 
-      {current ? (
+      {mode !== null ? (
         <div className="flex flex-1 flex-col gap-5">
+          {current ? (
+          <>
           <div className="flex flex-col gap-4 rounded-xl bg-card p-4 ring-1 ring-foreground/10">
             {mode === "both" && view ? <p className="text-xs text-muted-foreground">{view.label}</p> : null}
             {view?.prompt ? (
@@ -372,8 +414,8 @@ export function ReviewSession({
           <p className="hidden text-xs text-muted-foreground sm:block">
             Пробел показывает ответ. Затем 1 — не вспомнил, 2 — вспомнил.
           </p>
-        </div>
-      ) : mode !== null ? (
+          </>
+          ) : (
         <div className="flex flex-col gap-3">
           <p className="text-base">На сейчас всё.</p>
           {Number.isFinite(nearest) ? (
@@ -388,6 +430,9 @@ export function ReviewSession({
           <Link href={doneHref} className={cn(buttonVariants(), "h-10")}>
             {doneLabel}
           </Link>
+        </div>
+          )}
+          <ReviewTimer />
         </div>
       ) : null}
     </div>
