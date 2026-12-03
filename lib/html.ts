@@ -9,10 +9,34 @@ export function allowedImageSrc(src: string) {
 
 export function renderRichText(value: string) {
   return sanitizeHtml(value, {
-    allowedTags: ["a", "span", "b", "i", "em", "strong", "br", "p", "ul", "ol", "li", "u", "code", "img"],
+    allowedTags: [
+      "a",
+      "span",
+      "b",
+      "i",
+      "em",
+      "strong",
+      "br",
+      "p",
+      "ul",
+      "ol",
+      "li",
+      "u",
+      "code",
+      "img",
+      "table",
+      "thead",
+      "tbody",
+      "tfoot",
+      "tr",
+      "th",
+      "td",
+    ],
     allowedAttributes: {
       a: ["href", "target", "rel"],
       img: ["src", "alt", "loading", "decoding", "referrerpolicy"],
+      th: ["colspan", "rowspan"],
+      td: ["colspan", "rowspan"],
     },
     allowedSchemes: ["http", "https", "mailto"],
     exclusiveFilter(frame) {
