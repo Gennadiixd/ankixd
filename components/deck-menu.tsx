@@ -87,7 +87,7 @@ export function DeckMenu({
               <Menu.Item
                 className={cn(itemClass, "text-destructive data-highlighted:bg-destructive/10")}
                 onClick={() => {
-                  if (!window.confirm("Удалить колоду вместе с карточками?")) return;
+                  if (!window.confirm(`Удалить колоду «${deck.name}» вместе с карточками?`)) return;
                   const data = new FormData();
                   data.set("deckId", String(deck.id));
                   void deleteDeck(data);

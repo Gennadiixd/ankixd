@@ -132,5 +132,18 @@ function migrate(db: Database.Database) {
   if (!logColumns.has("direction")) {
     db.exec(`ALTER TABLE review_logs ADD COLUMN direction TEXT NOT NULL DEFAULT 'front'`);
   }
+  const deckColumns = new Set(
+    (db.prepare(`PRAGMA table_info(decks)`).all() as { name: string }[]).map((column) => column.name),
+  );
+  if (!deckColumns.has("position")) {
+    db.exec(`ALTER TABLE decks ADD COLUMN position INTEGER NOT NULL DEFAULT 0`);
+    db.exec(`
+      WITH ordered AS (
+        SELECT id, ROW_NUMBER() OVER (PARTITION BY user_id, folder_id ORDER BY name COLLATE NOCASE, id) - 1 AS pos
+        FROM decks
+      )
+      UPDATE decks SET position = (SELECT pos FROM ordered WHERE ordered.id = decks.id)
+    `);
+  }
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_name ON users(name COLLATE NOCASE)`);
 }

@@ -114,6 +114,18 @@ export async function renameDeck(formData: FormData) {
   redirect(back);
 }
 
+export async function shiftDeck(formData: FormData) {
+  const deckId = requiredId(formData, "deckId");
+  const direction = String(formData.get("direction") ?? "");
+  try {
+    if (direction !== "up" && direction !== "down") throw new AppError("Некорректное направление");
+    await repo.shiftDeck(deckId, direction === "up" ? -1 : 1);
+  } catch (error) {
+    fail("/", error);
+  }
+  revalidatePath("/");
+}
+
 export async function moveDeck(formData: FormData) {
   const deckId = requiredId(formData, "deckId");
   const back = deckReturnPath(formData, deckId);

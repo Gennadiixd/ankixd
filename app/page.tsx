@@ -2,14 +2,14 @@ import Link from "next/link";
 import { connection } from "next/server";
 import { Suspense } from "react";
 import Loading from "@/app/loading";
-import { Layers, Play } from "lucide-react";
+import { ChevronDown, ChevronUp, Layers, Play } from "lucide-react";
 import { ConfirmForm } from "@/components/confirm-form";
 import { DeckMenu } from "@/components/deck-menu";
 import { FolderSection } from "@/components/folder-section";
 import { CreateDeckDialog, CreateFolderDialog, RenameFolderDialog } from "@/components/home-actions";
 import { FormError, SectionTitle, Shell } from "@/components/shell";
 import { buttonVariants } from "@/components/ui/button";
-import { deleteFolder } from "@/lib/actions";
+import { deleteFolder, shiftDeck } from "@/lib/actions";
 import { listHome, listUserFields } from "@/lib/repo";
 import { cn } from "@/lib/utils";
 
@@ -88,8 +88,14 @@ async function HomeBody({
             }
           >
             {nested.length === 0 ? <p className="text-sm text-muted-foreground">В папке нет колод</p> : null}
-            {nested.map((deck) => (
-              <DeckLink key={deck.id} deck={deck} folders={folders} fields={fields.filter((field) => field.deckId === deck.id)} />
+            {nested.map((deck, index) => (
+              <DeckLink
+                key={deck.id}
+                deck={deck}
+                folders={folders}
+                fields={fields.filter((field) => field.deckId === deck.id)}
+                order={nested.length > 1 ? { up: index > 0, down: index < nested.length - 1 } : null}
+              />
             ))}
           </FolderSection>
         );
@@ -102,10 +108,12 @@ function DeckLink({
   deck,
   folders,
   fields,
+  order = null,
 }: {
   deck: { id: number; name: string; folderId: number | null; dueCount: number; newCount: number; suspendedCount: number; cardCount: number };
   folders: { id: number; name: string }[];
   fields: { id: number; name: string; kind: "text" | "rich-text"; side: "front" | "back" | "both" }[];
+  order?: { up: boolean; down: boolean } | null;
 }) {
   return (
     <div className="flex items-start rounded-xl bg-card ring-1 ring-foreground/10">
@@ -122,6 +130,36 @@ function DeckLink({
         </div>
       </Link>
       <div className="flex items-center pt-1.5 pr-1.5">
+        {order ? (
+          <div className="flex flex-col">
+            <form action={shiftDeck}>
+              <input type="hidden" name="deckId" value={deck.id} />
+              <input type="hidden" name="direction" value="up" />
+              <button
+                type="submit"
+                disabled={!order.up}
+                className={cn(buttonVariants({ variant: "ghost", size: "icon-xs" }))}
+                aria-label="Выше"
+                title="Выше"
+              >
+                <ChevronUp />
+              </button>
+            </form>
+            <form action={shiftDeck}>
+              <input type="hidden" name="deckId" value={deck.id} />
+              <input type="hidden" name="direction" value="down" />
+              <button
+                type="submit"
+                disabled={!order.down}
+                className={cn(buttonVariants({ variant: "ghost", size: "icon-xs" }))}
+                aria-label="Ниже"
+                title="Ниже"
+              >
+                <ChevronDown />
+              </button>
+            </form>
+          </div>
+        ) : null}
         <Link
           href={`/decks/${deck.id}/review`}
           className={cn(buttonVariants({ variant: "ghost", size: "icon" }))}

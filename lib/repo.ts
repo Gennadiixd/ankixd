@@ -68,6 +68,13 @@ export type CardSummary = {
 
 const NAME_LIMIT = 200;
 
+function nextDeckPosition(db: BetterSqlite3.Database, userId: number, folderId: number | null) {
+  const row = db
+    .prepare(`SELECT COALESCE(MAX(position), -1) AS pos FROM decks WHERE user_id = ? AND folder_id IS ?`)
+    .get(userId, folderId) as { pos: number };
+  return Number(row.pos) + 1;
+}
+
 function cleanName(value: string, label: string) {
   const name = value.trim();
   if (!name) throw new AppError(`Введите название: ${label}`);
@@ -130,7 +137,7 @@ export async function listHome() {
        LEFT JOIN cards c ON c.deck_id = d.id
        WHERE d.user_id = ?
        GROUP BY d.id
-       ORDER BY d.name COLLATE NOCASE`,
+       ORDER BY d.position, d.id`,
     )
     .all(now, userId) as DeckSummary[];
   return { folders, decks: rows };
@@ -175,7 +182,12 @@ export async function deleteFolder(id: number) {
   await requireFolder(id);
   const db = getDb();
   db.transaction(() => {
-    db.prepare(`UPDATE decks SET folder_id = NULL WHERE folder_id = ? AND user_id = ?`).run(id, userId);
+    const moved = db
+      .prepare(`SELECT id FROM decks WHERE folder_id = ? AND user_id = ? ORDER BY position, id`)
+      .all(id, userId) as { id: number }[];
+    const end = nextDeckPosition(db, userId, null);
+    const place = db.prepare(`UPDATE decks SET folder_id = NULL, position = ? WHERE id = ? AND user_id = ?`);
+    moved.forEach((deck, index) => place.run(end + index, deck.id, userId));
     db.prepare(`DELETE FROM folders WHERE id = ? AND user_id = ?`).run(id, userId);
   })();
 }
@@ -187,8 +199,8 @@ export async function createDeck(name: string, folderId: number | null) {
   const db = getDb();
   return db.transaction(() => {
     const result = db
-      .prepare(`INSERT INTO decks (user_id, folder_id, name, created_at) VALUES (?, ?, ?, ?)`)
-      .run(userId, folderId, clean, new Date().toISOString());
+      .prepare(`INSERT INTO decks (user_id, folder_id, name, position, created_at) VALUES (?, ?, ?, ?, ?)`)
+      .run(userId, folderId, clean, nextDeckPosition(db, userId, folderId), new Date().toISOString());
     const deckId = Number(result.lastInsertRowid);
     db.prepare(`INSERT INTO fields (deck_id, name, kind, side, position) VALUES (?, 'Вопрос', 'text', 'front', 0)`).run(deckId);
     db.prepare(`INSERT INTO fields (deck_id, name, kind, side, position) VALUES (?, 'Ответ', 'text', 'back', 1)`).run(deckId);
@@ -198,11 +210,21 @@ export async function createDeck(name: string, folderId: number | null) {
 
 export async function updateDeck(id: number, name: string, folderId: number | null) {
   const userId = await requireUserId();
-  await requireDeck(id);
+  const deck = await requireDeck(id);
   await assertFolder(folderId);
-  getDb()
-    .prepare(`UPDATE decks SET name = ?, folder_id = ? WHERE id = ? AND user_id = ?`)
-    .run(cleanName(name, "колода"), folderId, id, userId);
+  const clean = cleanName(name, "колода");
+  const db = getDb();
+  if (deck.folder_id === folderId) {
+    db.prepare(`UPDATE decks SET name = ? WHERE id = ? AND user_id = ?`).run(clean, id, userId);
+    return;
+  }
+  db.prepare(`UPDATE decks SET name = ?, folder_id = ?, position = ? WHERE id = ? AND user_id = ?`).run(
+    clean,
+    folderId,
+    nextDeckPosition(db, userId, folderId),
+    id,
+    userId,
+  );
 }
 
 export async function renameDeck(id: number, name: string) {
@@ -215,9 +237,37 @@ export async function renameDeck(id: number, name: string) {
 
 export async function moveDeck(id: number, folderId: number | null) {
   const userId = await requireUserId();
-  await requireDeck(id);
+  const deck = await requireDeck(id);
   await assertFolder(folderId);
-  getDb().prepare(`UPDATE decks SET folder_id = ? WHERE id = ? AND user_id = ?`).run(folderId, id, userId);
+  if (deck.folder_id === folderId) return;
+  const db = getDb();
+  db.prepare(`UPDATE decks SET folder_id = ?, position = ? WHERE id = ? AND user_id = ?`).run(
+    folderId,
+    nextDeckPosition(db, userId, folderId),
+    id,
+    userId,
+  );
+}
+
+export async function shiftDeck(id: number, direction: -1 | 1) {
+  const userId = await requireUserId();
+  const deck = await requireDeck(id);
+  if (deck.folder_id == null) throw new AppError("Колода не в папке");
+  const db = getDb();
+  const siblings = db
+    .prepare(`SELECT id FROM decks WHERE user_id = ? AND folder_id = ? ORDER BY position, id`)
+    .all(userId, deck.folder_id) as { id: number }[];
+  const index = siblings.findIndex((item) => item.id === id);
+  const next = index + direction;
+  if (index < 0 || next < 0 || next >= siblings.length) return;
+  const ids = siblings.map((item) => item.id);
+  const swapped = ids[index];
+  ids[index] = ids[next];
+  ids[next] = swapped;
+  const update = db.prepare(`UPDATE decks SET position = ? WHERE id = ? AND user_id = ?`);
+  db.transaction(() => {
+    ids.forEach((deckId, position) => update.run(position, deckId, userId));
+  })();
 }
 
 export async function deleteDeck(id: number) {
@@ -426,8 +476,8 @@ export async function importAlgoXml(xml: string, folderId: number | null) {
   const db = getDb();
   return db.transaction(() => {
     const deckResult = db
-      .prepare(`INSERT INTO decks (user_id, folder_id, name, created_at) VALUES (?, ?, ?, ?)`)
-      .run(userId, folderId, parsed.name, now.toISOString());
+      .prepare(`INSERT INTO decks (user_id, folder_id, name, position, created_at) VALUES (?, ?, ?, ?, ?)`)
+      .run(userId, folderId, parsed.name, nextDeckPosition(db, userId, folderId), now.toISOString());
     const deckId = Number(deckResult.lastInsertRowid);
     const fieldIds = new Map<string, number>();
     parsed.fields.forEach((field, position) => {
