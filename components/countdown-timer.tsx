@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { BlackStage } from "@/components/black-stage";
 import { cn } from "@/lib/utils";
@@ -70,11 +69,26 @@ function holdScreenAwake() {
   };
 }
 
-export function CountdownTimer({ minutes }: { minutes: number }) {
+export function CountdownTimer({
+  minutes,
+  start,
+  onStop,
+}: {
+  minutes: number;
+  start: string;
+  onStop: () => void;
+}) {
   const total = minutes * 60_000;
   const remainingRef = useRef(total);
   const [remaining, setRemaining] = useState(total);
   const [running, setRunning] = useState(true);
+  const startSeen = useRef(start);
+  if (startSeen.current !== start) {
+    startSeen.current = start;
+    remainingRef.current = total;
+    setRemaining(total);
+    setRunning(true);
+  }
   const done = remaining <= 0;
 
   useEffect(() => {
@@ -110,9 +124,9 @@ export function CountdownTimer({ minutes }: { minutes: number }) {
           <button type="button" className={controlClass} disabled={done} onClick={() => setRunning((value) => !value)}>
             {running ? "Пауза" : "Продолжить"}
           </button>
-          <Link href="/tools/timers" className={cn(controlClass, "no-underline")}>
+          <button type="button" className={controlClass} onClick={onStop}>
             Стоп
-          </Link>
+          </button>
         </div>
       </div>
     </BlackStage>
