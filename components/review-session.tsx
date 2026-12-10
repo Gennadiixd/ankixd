@@ -129,7 +129,10 @@ export function ReviewSession({
   const [preview, setPreview] = useState<GradePreview | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [undo, setUndo] = useState<{ logId: number; card: QueueCard } | null>(null);
+  const [undo, setUndo] = useState<{ logId: number; card: QueueCard; rating: 1 | 3 } | null>(null);
+  const [answered, setAnswered] = useState({ remembered: 0, forgotten: 0 });
+  const [missed, setMissed] = useState<{ card: QueueCard; times: number }[]>([]);
+  const [paused, setPaused] = useState<{ queue: QueueCard[]; deferred: { dueAt: number; card: QueueCard }[] } | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const saving = useRef(new Set<number>());
 
@@ -154,7 +157,7 @@ export function ReviewSession({
   }, [deferred, now]);
 
   useEffect(() => {
-    if (!current) return;
+    if (!current || paused) return;
     let cancelled = false;
     setPreview(null);
     gradePreview(current.id, current.direction).then(
@@ -168,18 +171,63 @@ export function ReviewSession({
     return () => {
       cancelled = true;
     };
-  }, [current]);
+  }, [current, paused]);
+
+  function noteMiss(card: QueueCard, delta: 1 | -1) {
+    setMissed((items) => {
+      const index = items.findIndex((item) => item.card.key === card.key);
+      if (delta === 1) {
+        if (index === -1) return [...items, { card, times: 1 }];
+        const next = items.slice();
+        next[index] = { ...next[index], card, times: next[index].times + 1 };
+        return next;
+      }
+      if (index === -1) return items;
+      const times = items[index].times - 1;
+      if (times <= 0) return items.filter((_, itemIndex) => itemIndex !== index);
+      const next = items.slice();
+      next[index] = { ...next[index], times };
+      return next;
+    });
+  }
+
+  function startDrill() {
+    if (missed.length === 0) return;
+    setError(null);
+    setRevealed(false);
+    setPaused((saved) => saved ?? { queue, deferred });
+    setDeferred([]);
+    setQueue(missed.map((item) => item.card));
+  }
 
   const grade = useCallback(async (rating: 1 | 3) => {
     if (!current || saving.current.has(current.id)) return;
     const card = current;
+    if (paused) {
+      setRevealed(false);
+      setMissed((items) => items.filter((item) => item.card.key !== card.key));
+      if (queue.length <= 1) {
+        setQueue(paused.queue);
+        setDeferred(paused.deferred);
+        setPaused(null);
+      } else {
+        setQueue((items) => items.filter((item) => item.key !== card.key));
+      }
+      return;
+    }
     saving.current.add(card.id);
     setError(null);
     setRevealed(false);
     setQueue((items) => items.filter((item) => item.key !== card.key));
     try {
       const result = await reviewCard(card.id, rating, card.direction);
-      setUndo({ logId: result.logId, card });
+      setUndo({ logId: result.logId, card, rating });
+      setAnswered((counts) =>
+        rating === 3
+          ? { ...counts, remembered: counts.remembered + 1 }
+          : { ...counts, forgotten: counts.forgotten + 1 },
+      );
+      if (rating === 1) noteMiss(card, 1);
       const dueAt = result.dueAt;
       const dueSoon = dueAt <= Date.now() + 1000;
       const returnThisSession = dueAt <= Date.now() + SHORT_WAIT_MS;
@@ -197,7 +245,7 @@ export function ReviewSession({
     } finally {
       saving.current.delete(card.id);
     }
-  }, [current]);
+  }, [current, paused, queue.length]);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -224,6 +272,13 @@ export function ReviewSession({
     try {
       await undoReview(undo.logId);
       const card = undo.card;
+      const rating = undo.rating;
+      setAnswered((counts) =>
+        rating === 3
+          ? { ...counts, remembered: Math.max(0, counts.remembered - 1) }
+          : { ...counts, forgotten: Math.max(0, counts.forgotten - 1) },
+      );
+      if (rating === 1) noteMiss(card, -1);
       setQueue((items) => [card, ...items.filter((item) => item.key !== card.key)]);
       setDeferred((items) => items.filter((item) => item.card.key !== card.key));
       setUndo(null);
@@ -248,6 +303,21 @@ export function ReviewSession({
     try {
       if (suspended) await unsuspendCard(card.id);
       else await suspendCard(card.id);
+      setMissed((items) => items.filter((item) => item.card.id !== card.id));
+      if (paused) {
+        const saved = {
+          queue: paused.queue.filter((item) => item.id !== card.id),
+          deferred: paused.deferred.filter((item) => item.card.id !== card.id),
+        };
+        const drillLeft = queue.filter((item) => item.id !== card.id);
+        if (drillLeft.length === 0) {
+          setQueue(saved.queue);
+          setDeferred(saved.deferred);
+          setPaused(null);
+        } else {
+          setPaused(saved);
+        }
+      }
     } catch (caught) {
       setQueue((items) => [...queued, ...items.filter((item) => item.id !== card.id)]);
       setDeferred((items) => [...waiting, ...items.filter((item) => item.card.id !== card.id)]);
@@ -281,7 +351,7 @@ export function ReviewSession({
 
   const nearest = deferred.reduce((min, item) => Math.min(min, item.dueAt), Number.POSITIVE_INFINITY);
   const view = current ? present(current) : null;
-  const toolCount = 1 + (undo ? 1 : 0) + (queue.length > 1 ? 1 : 0);
+  const toolCount = 1 + (undo && !paused ? 1 : 0) + (queue.length > 1 ? 1 : 0);
   const toolClass = cn(
     "flex cursor-pointer items-center justify-center px-2 py-2.5 text-center text-xs leading-tight whitespace-normal hover:bg-muted",
     toolCount === 1 ? "h-11 flex-row gap-1.5" : "flex-col gap-1",
@@ -295,10 +365,31 @@ export function ReviewSession({
             <Layers className="size-4 shrink-0" aria-hidden />
             {deckName}
           </Link>
-          <p className="mt-1 text-sm">
-            {mode === null ? "Выберите порядок" : current ? `Осталось ${remaining}` : "Сессия"}
-            {tagLabel ? ` · ${tagLabel}` : ""}
-          </p>
+          <div className="mt-1 text-sm">
+            {mode === null ? (
+              "Выберите порядок"
+            ) : (
+              <span className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                <span>
+                  {paused ? `Проверка ${remaining}` : current ? `Осталось ${remaining}` : "Сессия"}
+                  {tagLabel ? ` · ${tagLabel}` : ""}
+                </span>
+                <span className="text-muted-foreground" aria-hidden>-</span>
+                <span className="inline-flex items-center gap-2">
+                  <span className="font-medium text-success">Вспомнил {answered.remembered}</span>
+                  <span className="text-muted-foreground" aria-hidden>-</span>
+                  <button
+                    type="button"
+                    className="font-medium text-destructive enabled:cursor-pointer enabled:underline-offset-4 enabled:hover:underline disabled:cursor-default"
+                    disabled={missed.length === 0}
+                    onClick={startDrill}
+                  >
+                    Не вспомнил {missed.length}
+                  </button>
+                </span>
+              </span>
+            )}
+          </div>
         </div>
         {current ? (
           <Link href="/" className={cn(buttonVariants({ variant: "outline" }), "h-9 shrink-0")}>
@@ -363,11 +454,11 @@ export function ReviewSession({
                 onClick={() => void grade(1)}
               >
                 <span>Не вспомнил</span>
-                <span className="text-xs opacity-80">{preview?.again ?? "…"}</span>
+                {paused ? null : <span className="text-xs opacity-80">{preview?.again ?? "…"}</span>}
               </Button>
               <Button type="button" variant="success" className="h-16 flex-col gap-0" onClick={() => void grade(3)}>
                 <span>Вспомнил</span>
-                <span className="text-xs opacity-80">{preview?.good ?? "…"}</span>
+                {paused ? null : <span className="text-xs opacity-80">{preview?.good ?? "…"}</span>}
               </Button>
             </div>
           ) : (
@@ -382,7 +473,7 @@ export function ReviewSession({
               toolCount === 3 ? "grid-cols-3" : toolCount === 2 ? "grid-cols-2" : "grid-cols-1",
             )}
           >
-            {undo ? (
+            {undo && !paused ? (
               <button
                 type="button"
                 className={cn(toolClass, "border-r border-foreground/10")}
@@ -411,9 +502,13 @@ export function ReviewSession({
               {suspended ? "Вернуть в колоду" : "Отложить"}
             </button>
           </div>
-          <p className="hidden text-xs text-muted-foreground sm:block">
-            Пробел показывает ответ. Затем 1 — не вспомнил, 2 — вспомнил.
-          </p>
+          {paused ? (
+            <p className="text-center text-xs text-muted-foreground">Проверка. Срок этих карточек не меняется.</p>
+          ) : (
+            <p className="hidden text-xs text-muted-foreground sm:block">
+              Пробел показывает ответ. Затем 1 — не вспомнил, 2 — вспомнил.
+            </p>
+          )}
           </>
           ) : (
         <div className="flex flex-col gap-3">
