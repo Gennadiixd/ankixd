@@ -882,16 +882,53 @@ function parseInstant(value: string) {
   return date.toISOString();
 }
 
+type ActivityGoal = { min: number; target: number; max: number };
+
+type ActivityRow = {
+  id: number;
+  name: string;
+  goalMin: number | null;
+  goalTarget: number | null;
+  goalMax: number | null;
+};
+
+function presentActivity(row: ActivityRow) {
+  const goal =
+    row.goalMin != null && row.goalTarget != null && row.goalMax != null
+      ? { min: row.goalMin, target: row.goalTarget, max: row.goalMax }
+      : null;
+  return { id: row.id, name: row.name, goal };
+}
+
+const activitySelect = `SELECT id, name, goal_min_seconds AS goalMin, goal_target_seconds AS goalTarget, goal_max_seconds AS goalMax`;
+
+function cleanGoalHours(hours: number) {
+  if (typeof hours !== "number" || !Number.isFinite(hours)) throw new AppError("Некорректная цель");
+  const seconds = Math.round(hours * 3600);
+  if (seconds < 60 || seconds > 168 * 3600) throw new AppError("Цель от 1 минуты до 168 часов");
+  return seconds;
+}
+
+function cleanGoal(goal: ActivityGoal | null) {
+  if (!goal) return null;
+  const min = cleanGoalHours(goal.min);
+  const target = cleanGoalHours(goal.target);
+  const max = cleanGoalHours(goal.max);
+  if (min > target || target > max) throw new AppError("Минимум не больше 100%, 100% не больше максимума");
+  return { min, target, max };
+}
+
 export async function listActivities() {
   const userId = await requireUserId();
-  return getDb()
+  const rows = getDb()
     .prepare(
-      `SELECT id, name
+      `${activitySelect}
        FROM activities
        WHERE user_id = ? AND deleted_at IS NULL
        ORDER BY id DESC`,
     )
-    .all(userId) as { id: number; name: string }[];
+    .all(userId) as ActivityRow[];
+  return rows.map(presentActivity);
 }
 
 export async function createActivity(name: string) {
@@ -900,17 +937,28 @@ export async function createActivity(name: string) {
   const result = getDb()
     .prepare(`INSERT INTO activities (user_id, name, created_at) VALUES (?, ?, ?)`)
     .run(userId, clean, new Date().toISOString());
-  return { id: Number(result.lastInsertRowid), name: clean };
+  return { id: Number(result.lastInsertRowid), name: clean, goal: null };
 }
 
-export async function renameActivity(id: number, name: string) {
+export async function updateActivity(id: number, name: string, goal: ActivityGoal | null) {
   const userId = await requireUserId();
   const clean = cleanActivityName(name);
+  const stored = cleanGoal(goal);
   const result = getDb()
-    .prepare(`UPDATE activities SET name = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL`)
-    .run(clean, id, userId);
+    .prepare(
+      `UPDATE activities
+       SET name = ?, goal_min_seconds = ?, goal_target_seconds = ?, goal_max_seconds = ?
+       WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+    )
+    .run(clean, stored?.min ?? null, stored?.target ?? null, stored?.max ?? null, id, userId);
   if (result.changes === 0) throw new AppError("Активность не найдена");
-  return { id, name: clean };
+  return presentActivity({
+    id,
+    name: clean,
+    goalMin: stored?.min ?? null,
+    goalTarget: stored?.target ?? null,
+    goalMax: stored?.max ?? null,
+  });
 }
 
 export async function deleteActivity(id: number) {
@@ -931,6 +979,21 @@ export async function logActivityTime(activityId: number, seconds: number) {
   getDb()
     .prepare(`INSERT INTO activity_logs (user_id, activity_id, seconds, ended_at) VALUES (?, ?, ?, ?)`)
     .run(userId, activity.id, duration, new Date().toISOString());
+}
+
+export async function activityWeek(from: string, to: string) {
+  const userId = await requireUserId();
+  const start = parseInstant(from);
+  const end = parseInstant(to);
+  if (start >= end) throw new AppError("Некорректный период");
+  return getDb()
+    .prepare(
+      `SELECT activity_id AS id, SUM(seconds) AS seconds
+       FROM activity_logs
+       WHERE user_id = ? AND ended_at >= ? AND ended_at < ?
+       GROUP BY activity_id`,
+    )
+    .all(userId, start, end) as { id: number; seconds: number }[];
 }
 
 export async function activityReport(from: string, to: string) {

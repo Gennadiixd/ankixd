@@ -152,7 +152,10 @@ function migrate(db: Database.Database) {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       name TEXT NOT NULL,
       created_at TEXT NOT NULL,
-      deleted_at TEXT
+      deleted_at TEXT,
+      goal_min_seconds INTEGER,
+      goal_target_seconds INTEGER,
+      goal_max_seconds INTEGER
     );
 
     CREATE TABLE IF NOT EXISTS activity_logs (
@@ -166,4 +169,10 @@ function migrate(db: Database.Database) {
     CREATE INDEX IF NOT EXISTS idx_activities_user ON activities (user_id, deleted_at);
     CREATE INDEX IF NOT EXISTS idx_activity_logs_user_ended ON activity_logs (user_id, ended_at);
   `);
+  const activityColumns = new Set(
+    (db.prepare(`PRAGMA table_info(activities)`).all() as { name: string }[]).map((column) => column.name),
+  );
+  if (!activityColumns.has("goal_min_seconds")) db.exec(`ALTER TABLE activities ADD COLUMN goal_min_seconds INTEGER`);
+  if (!activityColumns.has("goal_target_seconds")) db.exec(`ALTER TABLE activities ADD COLUMN goal_target_seconds INTEGER`);
+  if (!activityColumns.has("goal_max_seconds")) db.exec(`ALTER TABLE activities ADD COLUMN goal_max_seconds INTEGER`);
 }

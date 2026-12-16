@@ -285,10 +285,14 @@ export async function createActivity(name: string) {
   return activity;
 }
 
-export async function renameActivity(id: number, name: string) {
-  const activity = await repo.renameActivity(id, name);
+export async function updateActivity(id: number, name: string, goal: { min: number; target: number; max: number } | null) {
+  const activity = await repo.updateActivity(id, name, goal);
   refreshActivities();
   return activity;
+}
+
+export async function loadActivityWeek(from: string, to: string) {
+  return await repo.activityWeek(from, to);
 }
 
 export async function deleteActivity(id: number) {
