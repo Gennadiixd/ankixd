@@ -49,6 +49,7 @@ export function TopBar({ name }: { name: string }) {
 function backHref(pathname: string) {
   const nested = pathname.match(/^\/decks\/(\d+)\/.+/);
   if (nested) return `/decks/${nested[1]}`;
+  if (pathname.startsWith("/tools/activities/")) return "/tools/activities";
   if (pathname.startsWith("/tools/")) return "/tools";
   if (pathname !== "/") return "/";
   return null;

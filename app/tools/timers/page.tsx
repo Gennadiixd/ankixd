@@ -15,5 +15,5 @@ export default function TimersPage() {
 async function TimersBody() {
   await connection();
   await requireUser();
-  return <TimerStarts />;
+  return <TimerStarts title="Таймеры" back={{ href: "/tools" }} />;
 }

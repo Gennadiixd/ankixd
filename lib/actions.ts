@@ -273,3 +273,44 @@ export async function reviewCard(cardId: number, rating: 1 | 3, direction: "fron
 export async function undoReview(logId: number) {
   return await repo.undoReview(logId);
 }
+
+function refreshActivities() {
+  revalidatePath("/tools/activities");
+  revalidatePath("/tools/activities/stats");
+}
+
+export async function createActivity(name: string) {
+  const activity = await repo.createActivity(name);
+  refreshActivities();
+  return activity;
+}
+
+export async function renameActivity(id: number, name: string) {
+  const activity = await repo.renameActivity(id, name);
+  refreshActivities();
+  return activity;
+}
+
+export async function deleteActivity(id: number) {
+  await repo.deleteActivity(id);
+  refreshActivities();
+}
+
+export async function logActivityTime(activityId: number, seconds: number) {
+  await repo.logActivityTime(activityId, seconds);
+  refreshActivities();
+}
+
+export async function loadActivityReport(from: string, to: string) {
+  return await repo.activityReport(from, to);
+}
+
+export async function updateActivityLog(id: number, seconds: number, endedAt: string) {
+  await repo.updateActivityLog(id, seconds, endedAt);
+  refreshActivities();
+}
+
+export async function deleteActivityLog(id: number) {
+  await repo.deleteActivityLog(id);
+  refreshActivities();
+}

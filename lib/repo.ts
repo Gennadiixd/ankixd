@@ -863,3 +863,136 @@ export async function undoReview(logId: number) {
   })();
   return log.card_id;
 }
+
+function cleanActivityName(name: string) {
+  const clean = name.trim().replace(/\s+/g, " ");
+  if (!clean) throw new AppError("Введите название");
+  if (clean.length > 80) throw new AppError("Название слишком длинное");
+  return clean;
+}
+
+function cleanActivitySeconds(seconds: number) {
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 24 * 60 * 60) throw new AppError("Некорректное время");
+  return seconds;
+}
+
+function parseInstant(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) throw new AppError("Некорректная дата");
+  return date.toISOString();
+}
+
+export async function listActivities() {
+  const userId = await requireUserId();
+  return getDb()
+    .prepare(
+      `SELECT id, name
+       FROM activities
+       WHERE user_id = ? AND deleted_at IS NULL
+       ORDER BY id DESC`,
+    )
+    .all(userId) as { id: number; name: string }[];
+}
+
+export async function createActivity(name: string) {
+  const userId = await requireUserId();
+  const clean = cleanActivityName(name);
+  const result = getDb()
+    .prepare(`INSERT INTO activities (user_id, name, created_at) VALUES (?, ?, ?)`)
+    .run(userId, clean, new Date().toISOString());
+  return { id: Number(result.lastInsertRowid), name: clean };
+}
+
+export async function renameActivity(id: number, name: string) {
+  const userId = await requireUserId();
+  const clean = cleanActivityName(name);
+  const result = getDb()
+    .prepare(`UPDATE activities SET name = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL`)
+    .run(clean, id, userId);
+  if (result.changes === 0) throw new AppError("Активность не найдена");
+  return { id, name: clean };
+}
+
+export async function deleteActivity(id: number) {
+  const userId = await requireUserId();
+  const result = getDb()
+    .prepare(`UPDATE activities SET deleted_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL`)
+    .run(new Date().toISOString(), id, userId);
+  if (result.changes === 0) throw new AppError("Активность не найдена");
+}
+
+export async function logActivityTime(activityId: number, seconds: number) {
+  const userId = await requireUserId();
+  const duration = cleanActivitySeconds(seconds);
+  const activity = getDb()
+    .prepare(`SELECT id FROM activities WHERE id = ? AND user_id = ? AND deleted_at IS NULL`)
+    .get(activityId, userId) as { id: number } | undefined;
+  if (!activity) throw new AppError("Активность не найдена");
+  getDb()
+    .prepare(`INSERT INTO activity_logs (user_id, activity_id, seconds, ended_at) VALUES (?, ?, ?, ?)`)
+    .run(userId, activity.id, duration, new Date().toISOString());
+}
+
+export async function activityReport(from: string, to: string) {
+  const userId = await requireUserId();
+  const start = parseInstant(from);
+  const end = parseInstant(to);
+  if (start >= end) throw new AppError("Некорректный период");
+  const db = getDb();
+  const totals = db
+    .prepare(
+      `SELECT a.id, a.name, a.deleted_at AS deletedAt, SUM(l.seconds) AS seconds
+       FROM activity_logs l
+       JOIN activities a ON a.id = l.activity_id
+       WHERE l.user_id = ? AND l.ended_at >= ? AND l.ended_at < ?
+       GROUP BY a.id
+       ORDER BY seconds DESC, a.name COLLATE NOCASE`,
+    )
+    .all(userId, start, end) as { id: number; name: string; deletedAt: string | null; seconds: number }[];
+  const logs = db
+    .prepare(
+      `SELECT l.id, l.activity_id AS activityId, a.name, a.deleted_at AS deletedAt, l.seconds, l.ended_at AS endedAt
+       FROM activity_logs l
+       JOIN activities a ON a.id = l.activity_id
+       WHERE l.user_id = ? AND l.ended_at >= ? AND l.ended_at < ?
+       ORDER BY l.ended_at DESC, l.id DESC`,
+    )
+    .all(userId, start, end) as {
+      id: number;
+      activityId: number;
+      name: string;
+      deletedAt: string | null;
+      seconds: number;
+      endedAt: string;
+    }[];
+  return {
+    totals: totals.map((row) => ({ id: row.id, name: row.name, deleted: row.deletedAt != null, seconds: row.seconds })),
+    logs: logs.map((row) => ({
+      id: row.id,
+      activityId: row.activityId,
+      name: row.name,
+      deleted: row.deletedAt != null,
+      seconds: row.seconds,
+      endedAt: row.endedAt,
+    })),
+  };
+}
+
+export async function updateActivityLog(id: number, seconds: number, endedAt: string) {
+  const userId = await requireUserId();
+  const duration = cleanActivitySeconds(seconds);
+  const ended = parseInstant(endedAt);
+  const earliest = new Date("2000-01-01T00:00:00.000Z").getTime();
+  const latest = Date.now() + 24 * 60 * 60 * 1000;
+  if (new Date(ended).getTime() < earliest || new Date(ended).getTime() > latest) throw new AppError("Некорректная дата");
+  const result = getDb()
+    .prepare(`UPDATE activity_logs SET seconds = ?, ended_at = ? WHERE id = ? AND user_id = ?`)
+    .run(duration, ended, id, userId);
+  if (result.changes === 0) throw new AppError("Запись не найдена");
+}
+
+export async function deleteActivityLog(id: number) {
+  const userId = await requireUserId();
+  const result = getDb().prepare(`DELETE FROM activity_logs WHERE id = ? AND user_id = ?`).run(id, userId);
+  if (result.changes === 0) throw new AppError("Запись не найдена");
+}

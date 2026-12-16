@@ -146,4 +146,24 @@ function migrate(db: Database.Database) {
     `);
   }
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_name ON users(name COLLATE NOCASE)`);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS activities (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      deleted_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS activity_logs (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      activity_id INTEGER NOT NULL REFERENCES activities(id),
+      seconds INTEGER NOT NULL,
+      ended_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_activities_user ON activities (user_id, deleted_at);
+    CREATE INDEX IF NOT EXISTS idx_activity_logs_user_ended ON activity_logs (user_id, ended_at);
+  `);
 }
