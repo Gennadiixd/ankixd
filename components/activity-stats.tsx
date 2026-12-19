@@ -1,14 +1,103 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { deleteActivityLog, loadActivityReport, updateActivityLog } from "@/lib/actions";
+import { Plus } from "lucide-react";
+import { deleteActivityLog, loadActivityGoalHistory, loadActivityReport, logActivityTime, updateActivityLog } from "@/lib/actions";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { endedAtOnLocalDate, localDateInput } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 type Period = "day" | "week" | "month";
 
 type Report = Awaited<ReturnType<typeof loadActivityReport>>;
+type GoalHistory = Awaited<ReturnType<typeof loadActivityGoalHistory>>;
+
+function startOfWeek(date: Date) {
+  const next = startOfDay(date);
+  const day = next.getDay();
+  next.setDate(next.getDate() - (day === 0 ? 6 : day - 1));
+  return next;
+}
+
+function sumLogs(logs: GoalHistory["logs"], activityId: number, from: number, to: number) {
+  return logs.reduce((total, log) => {
+    if (log.activityId !== activityId) return total;
+    const at = new Date(log.endedAt).getTime();
+    return at >= from && at < to ? total + log.seconds : total;
+  }, 0);
+}
+
+function reachedGoal(seconds: number, goal: { min: number; target: number; max: number }) {
+  if (seconds >= goal.max) return "max";
+  if (seconds >= goal.target) return "100%";
+  if (seconds >= goal.min) return "min";
+  return null;
+}
+
+function weekHits(logs: GoalHistory["logs"], activity: GoalHistory["activities"][number], from: number, to: number) {
+  const own = logs.filter((log) => log.activityId === activity.id);
+  if (own.length === 0) return { weeks: 0, min: 0, target: 0, max: 0 };
+  const firstWeek = startOfWeek(new Date(Math.min(...own.map((log) => new Date(log.endedAt).getTime())))).getTime();
+  const nowWeek = startOfWeek(new Date()).getTime();
+  let weeks = 0;
+  let min = 0;
+  let target = 0;
+  let max = 0;
+  for (let cursor = startOfWeek(new Date(from)); cursor.getTime() < to; cursor.setDate(cursor.getDate() + 7)) {
+    const weekFrom = cursor.getTime();
+    const weekTo = new Date(cursor);
+    weekTo.setDate(weekTo.getDate() + 7);
+    if (weekFrom < firstWeek || weekTo.getTime() <= from || weekFrom > Date.now()) continue;
+    const sum = sumLogs(logs, activity.id, weekFrom, weekTo.getTime());
+    const hitMin = sum >= activity.goal.min;
+    if (weekFrom === nowWeek && !hitMin) continue;
+    weeks += 1;
+    if (hitMin) min += 1;
+    if (sum >= activity.goal.target) target += 1;
+    if (sum >= activity.goal.max) max += 1;
+  }
+  return { weeks, min, target, max };
+}
+
+function periodSummary(report: Report, history: GoalHistory, period: Period, range: { from: string; to: string }) {
+  const from = new Date(range.from).getTime();
+  const to = new Date(range.to).getTime();
+  const total = report.totals.reduce((sum, item) => sum + item.seconds, 0);
+  const rows = new Map<number, { id: number; name: string; deleted: boolean; seconds: number; goal: string | null }>();
+  for (const item of report.totals) {
+    rows.set(item.id, { id: item.id, name: item.name, deleted: item.deleted, seconds: item.seconds, goal: null });
+  }
+  for (const activity of history.activities) {
+    const seconds = sumLogs(history.logs, activity.id, from, to);
+    let goal: string;
+    if (period === "month") {
+      const hits = weekHits(history.logs, activity, from, to);
+      goal = hits.weeks === 0 ? "нет недель" : `min ${hits.min} · 100% ${hits.target} · max ${hits.max} · из ${hits.weeks} нед.`;
+    } else {
+      const weekFrom = startOfWeek(new Date(from)).getTime();
+      const weekTo = new Date(weekFrom);
+      weekTo.setDate(weekTo.getDate() + 7);
+      const weekSeconds = period === "week" ? seconds : sumLogs(history.logs, activity.id, weekFrom, weekTo.getTime());
+      const reached = reachedGoal(weekSeconds, activity.goal);
+      const label = reached ? `цель ${reached}` : "цель не взята";
+      goal = period === "day" ? `${label} за неделю` : label;
+    }
+    const current = rows.get(activity.id);
+    rows.set(activity.id, {
+      id: activity.id,
+      name: activity.name,
+      deleted: activity.deleted,
+      seconds: current?.seconds ?? seconds,
+      goal,
+    });
+  }
+  return {
+    total,
+    rows: [...rows.values()].sort((a, b) => b.seconds - a.seconds || a.name.localeCompare(b.name, "ru")),
+  };
+}
 
 const PERIODS: { id: Period; label: string }[] = [
   { id: "day", label: "День" },
@@ -46,11 +135,17 @@ function rangeLabel(period: Period, from: Date, to: Date) {
 }
 
 function formatDuration(seconds: number) {
-  const minutes = Math.floor(seconds / 60);
-  const rest = seconds % 60;
-  if (minutes === 0) return `${rest} с`;
-  if (rest === 0) return `${minutes} мин`;
-  return `${minutes} мин ${rest} с`;
+  const total = Math.max(0, Math.round(seconds));
+  if (total > 0 && total < 60) return "меньше минуты";
+  return `${Math.floor(total / 60)} мин`;
+}
+
+function formatTotal(seconds: number) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  if (hours === 0) return formatDuration(seconds);
+  if (minutes === 0) return `${hours} ч`;
+  return `${hours} ч ${minutes} мин`;
 }
 
 function toLocalInput(iso: string) {
@@ -66,10 +161,13 @@ function formatWhen(iso: string) {
 export function ActivityStats() {
   const [period, setPeriod] = useState<Period>("day");
   const [report, setReport] = useState<Report | null>(null);
+  const [history, setHistory] = useState<GoalHistory | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
-  const [editing, setEditing] = useState<{ id: number; minutes: string; seconds: string; endedAt: string } | null>(null);
+  const [editing, setEditing] = useState<{ id: number; minutes: string; endedAt: string } | null>(null);
+  const [adding, setAdding] = useState<{ id: number; name: string; minutes: string; date: string } | null>(null);
   const range = periodRange(period);
+  const summary = report && history ? periodSummary(report, history, period, range) : null;
 
   useEffect(() => {
     let cancelled = false;
@@ -87,24 +185,35 @@ export function ActivityStats() {
     };
   }, [range.from, range.to]);
 
+  useEffect(() => {
+    let cancelled = false;
+    loadActivityGoalHistory().then(
+      (value) => {
+        if (!cancelled) setHistory(value);
+      },
+      (caught: unknown) => {
+        if (!cancelled) setError(caught instanceof Error ? caught.message : "Не удалось загрузить цели");
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   async function reload() {
     setReport(await loadActivityReport(range.from, range.to));
+    setHistory(await loadActivityGoalHistory());
   }
 
   async function saveLog(event: React.FormEvent) {
     event.preventDefault();
     if (!editing || pending) return;
     const minutes = Number(editing.minutes);
-    const seconds = Number(editing.seconds);
-    if (!Number.isInteger(minutes) || minutes < 0 || !Number.isInteger(seconds) || seconds < 0 || seconds > 59) {
-      setError("Некорректное время");
-      return;
-    }
-    const total = minutes * 60 + seconds;
-    if (total < 1) {
+    if (!Number.isInteger(minutes) || minutes < 1) {
       setError("Время должно быть больше нуля");
       return;
     }
+    const total = minutes * 60;
     setPending(true);
     setError(null);
     try {
@@ -113,6 +222,34 @@ export function ActivityStats() {
       await reload();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Не удалось сохранить запись");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function addTime(event: React.FormEvent) {
+    event.preventDefault();
+    if (!adding || pending) return;
+    const minutes = Number(adding.minutes);
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+      setError("Введите минуты от 1 до 1440");
+      return;
+    }
+    let endedAt: string;
+    try {
+      endedAt = endedAtOnLocalDate(adding.date);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Некорректная дата");
+      return;
+    }
+    setPending(true);
+    setError(null);
+    try {
+      await logActivityTime(adding.id, minutes * 60, endedAt);
+      setAdding(null);
+      await reload();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Не удалось добавить время");
     } finally {
       setPending(false);
     }
@@ -152,42 +289,47 @@ export function ActivityStats() {
       </div>
       <p className="text-sm text-muted-foreground">{range.label}</p>
       {error ? <p className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p> : null}
+      {summary ? <PeriodSummary summary={summary} onAdd={(id, name) => setAdding({ id, name, minutes: "", date: localDateInput() })} /> : null}
       {report && report.totals.length === 0 ? <p className="text-sm text-muted-foreground">За этот период записей нет.</p> : null}
       {report && report.totals.length > 0 ? (
         <div className="flex flex-col gap-2">
           {report.totals.map((item) => {
             const logs = report.logs.filter((log) => log.activityId === item.id);
             const several = logs.length > 1;
+            const goal = summary?.rows.find((row) => row.id === item.id)?.goal ?? null;
             return (
               <div key={item.id} className="rounded-xl bg-card ring-1 ring-foreground/10">
                 <div className="flex items-baseline justify-between gap-3 px-4 py-3">
                   <span className="min-w-0">
                     <span className="block font-medium">{item.name}</span>
                     {item.deleted ? <span className="text-xs text-muted-foreground">удалена</span> : null}
+                    {goal ? <span className="block text-sm text-muted-foreground">{goal}</span> : null}
                   </span>
-                  <span className="shrink-0 tabular-nums">{formatDuration(item.seconds)}</span>
+                  <span className="flex shrink-0 items-center gap-2">
+                    <span className="tabular-nums">{formatDuration(item.seconds)}</span>
+                    {item.deleted ? null : (
+                      <button
+                        type="button"
+                        className="cursor-pointer rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                        aria-label={`Добавить время ${item.name}`}
+                        onClick={() => setAdding({ id: item.id, name: item.name, minutes: "", date: localDateInput() })}
+                      >
+                        <Plus className="size-4" />
+                      </button>
+                    )}
+                  </span>
                 </div>
                 {logs.map((log) =>
                   editing?.id === log.id ? (
                     <form key={log.id} className="flex flex-col gap-2 border-t border-foreground/10 px-4 py-3" onSubmit={(event) => void saveLog(event)}>
-                      <div className="grid grid-cols-2 gap-2">
-                        <Input
-                          inputMode="numeric"
-                          aria-label="Минуты"
-                          placeholder="Минуты"
-                          value={editing.minutes}
-                          onChange={(event) => setEditing({ ...editing, minutes: event.target.value })}
-                          className="h-10"
-                        />
-                        <Input
-                          inputMode="numeric"
-                          aria-label="Секунды"
-                          placeholder="Секунды"
-                          value={editing.seconds}
-                          onChange={(event) => setEditing({ ...editing, seconds: event.target.value })}
-                          className="h-10"
-                        />
-                      </div>
+                      <Input
+                        inputMode="numeric"
+                        aria-label="Минуты"
+                        placeholder="Минуты"
+                        value={editing.minutes}
+                        onChange={(event) => setEditing({ ...editing, minutes: event.target.value })}
+                        className="h-10"
+                      />
                       <Input
                         type="datetime-local"
                         aria-label="Когда"
@@ -218,8 +360,7 @@ export function ActivityStats() {
                           onClick={() =>
                             setEditing({
                               id: log.id,
-                              minutes: String(Math.floor(log.seconds / 60)),
-                              seconds: String(log.seconds % 60),
+                              minutes: String(Math.max(1, Math.round(log.seconds / 60))),
                               endedAt: toLocalInput(log.endedAt),
                             })
                           }
@@ -238,6 +379,74 @@ export function ActivityStats() {
           })}
         </div>
       ) : null}
+      <Dialog open={adding != null} onOpenChange={(open) => !open && setAdding(null)}>
+        <DialogContent>
+          <DialogTitle>{adding ? `Добавить время · ${adding.name}` : "Добавить время"}</DialogTitle>
+          <form className="mt-3 flex flex-col gap-3" onSubmit={(event) => void addTime(event)}>
+            <Input
+              value={adding?.minutes ?? ""}
+              onChange={(event) => adding && setAdding({ ...adding, minutes: event.target.value })}
+              inputMode="numeric"
+              aria-label="Минуты"
+              placeholder="Минуты"
+              required
+              className="h-10"
+            />
+            <Input
+              type="date"
+              value={adding?.date ?? ""}
+              onChange={(event) => adding && setAdding({ ...adding, date: event.target.value })}
+              aria-label="Дата"
+              max={localDateInput()}
+              required
+              className="h-10"
+            />
+            <Button type="submit" className="h-10" disabled={pending}>
+              Добавить
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+function PeriodSummary({
+  summary,
+  onAdd,
+}: {
+  summary: { total: number; rows: { id: number; name: string; deleted: boolean; seconds: number; goal: string | null }[] };
+  onAdd: (id: number, name: string) => void;
+}) {
+  const idle = summary.rows.filter((item) => item.seconds === 0 && item.goal);
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-baseline justify-between gap-3 rounded-xl bg-card px-4 py-3 ring-1 ring-foreground/10">
+        <span className="font-medium">Всего</span>
+        <span className="tabular-nums">{formatTotal(summary.total)}</span>
+      </div>
+      {idle.map((item) => (
+        <div key={item.id} className="flex items-center justify-between gap-3 px-1">
+          <span className="min-w-0">
+            <span className="block font-medium">{item.name}</span>
+            {item.deleted ? <span className="text-xs text-muted-foreground">удалена</span> : null}
+            <span className="block text-sm text-muted-foreground">{item.goal}</span>
+          </span>
+          <span className="flex shrink-0 items-center gap-2">
+            <span className="tabular-nums">{formatTotal(item.seconds)}</span>
+            {item.deleted ? null : (
+              <button
+                type="button"
+                className="cursor-pointer rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                aria-label={`Добавить время ${item.name}`}
+                onClick={() => onAdd(item.id, item.name)}
+              >
+                <Plus className="size-4" />
+              </button>
+            )}
+          </span>
+        </div>
+      ))}
     </div>
   );
 }

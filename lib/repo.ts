@@ -902,18 +902,16 @@ function presentActivity(row: ActivityRow) {
 
 const activitySelect = `SELECT id, name, goal_min_seconds AS goalMin, goal_target_seconds AS goalTarget, goal_max_seconds AS goalMax`;
 
-function cleanGoalHours(hours: number) {
-  if (typeof hours !== "number" || !Number.isFinite(hours)) throw new AppError("Некорректная цель");
-  const seconds = Math.round(hours * 3600);
-  if (seconds < 60 || seconds > 168 * 3600) throw new AppError("Цель от 1 минуты до 168 часов");
-  return seconds;
+function cleanGoalMinutes(minutes: number) {
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 168 * 60) throw new AppError("Цель от 1 до 10080 минут");
+  return minutes * 60;
 }
 
 function cleanGoal(goal: ActivityGoal | null) {
   if (!goal) return null;
-  const min = cleanGoalHours(goal.min);
-  const target = cleanGoalHours(goal.target);
-  const max = cleanGoalHours(goal.max);
+  const min = cleanGoalMinutes(goal.min);
+  const target = cleanGoalMinutes(goal.target);
+  const max = cleanGoalMinutes(goal.max);
   if (min > target || target > max) throw new AppError("Минимум не больше 100%, 100% не больше максимума");
   return { min, target, max };
 }
@@ -969,16 +967,20 @@ export async function deleteActivity(id: number) {
   if (result.changes === 0) throw new AppError("Активность не найдена");
 }
 
-export async function logActivityTime(activityId: number, seconds: number) {
+export async function logActivityTime(activityId: number, seconds: number, endedAt?: string) {
   const userId = await requireUserId();
   const duration = cleanActivitySeconds(seconds);
+  const ended = endedAt ? parseInstant(endedAt) : new Date().toISOString();
+  const earliest = new Date("2000-01-01T00:00:00.000Z").getTime();
+  const latest = Date.now() + 24 * 60 * 60 * 1000;
+  if (new Date(ended).getTime() < earliest || new Date(ended).getTime() > latest) throw new AppError("Некорректная дата");
   const activity = getDb()
     .prepare(`SELECT id FROM activities WHERE id = ? AND user_id = ? AND deleted_at IS NULL`)
     .get(activityId, userId) as { id: number } | undefined;
   if (!activity) throw new AppError("Активность не найдена");
   getDb()
     .prepare(`INSERT INTO activity_logs (user_id, activity_id, seconds, ended_at) VALUES (?, ?, ?, ?)`)
-    .run(userId, activity.id, duration, new Date().toISOString());
+    .run(userId, activity.id, duration, ended);
 }
 
 export async function activityWeek(from: string, to: string) {
@@ -994,6 +996,43 @@ export async function activityWeek(from: string, to: string) {
        GROUP BY activity_id`,
     )
     .all(userId, start, end) as { id: number; seconds: number }[];
+}
+
+export async function activityGoalHistory() {
+  const userId = await requireUserId();
+  const db = getDb();
+  const activities = db
+    .prepare(
+      `SELECT id, name, deleted_at AS deletedAt,
+              goal_min_seconds AS goalMin, goal_target_seconds AS goalTarget, goal_max_seconds AS goalMax
+       FROM activities
+       WHERE user_id = ? AND goal_min_seconds IS NOT NULL AND goal_target_seconds IS NOT NULL AND goal_max_seconds IS NOT NULL
+       ORDER BY id DESC`,
+    )
+    .all(userId) as {
+    id: number;
+    name: string;
+    deletedAt: string | null;
+    goalMin: number;
+    goalTarget: number;
+    goalMax: number;
+  }[];
+  const logs = db
+    .prepare(
+      `SELECT activity_id AS activityId, seconds, ended_at AS endedAt
+       FROM activity_logs
+       WHERE user_id = ?`,
+    )
+    .all(userId) as { activityId: number; seconds: number; endedAt: string }[];
+  return {
+    activities: activities.map((row) => ({
+      id: row.id,
+      name: row.name,
+      deleted: row.deletedAt != null,
+      goal: { min: row.goalMin, target: row.goalTarget, max: row.goalMax },
+    })),
+    logs,
+  };
 }
 
 export async function activityReport(from: string, to: string) {

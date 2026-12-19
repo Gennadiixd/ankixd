@@ -2,17 +2,20 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Pencil, Trash2 } from "lucide-react";
+import { Pencil, Plus, Trash2 } from "lucide-react";
 import { TimerStarts } from "@/components/timer-starts";
 import { PageHeader, Shell } from "@/components/shell";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { createActivity, deleteActivity, loadActivityWeek, logActivityTime, updateActivity } from "@/lib/actions";
+import { endedAtOnLocalDate, localDateInput } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 type Goal = { min: number; target: number; max: number };
 type ActivityItem = { id: number; name: string; goal: Goal | null };
 type Draft = { id: number; name: string; min: string; target: string; max: string };
+type Adding = { id: number; name: string; minutes: string; date: string };
 
 function weekRange(now = new Date()) {
   const from = new Date(now);
@@ -26,14 +29,12 @@ function weekRange(now = new Date()) {
 
 function formatSpan(seconds: number) {
   const total = Math.max(0, Math.round(seconds));
+  if (total > 0 && total < 60) return "меньше минуты";
   const hours = Math.floor(total / 3600);
   const minutes = Math.floor((total % 3600) / 60);
-  const rest = total % 60;
   if (hours > 0 && minutes === 0) return `${hours} ч`;
   if (hours > 0) return `${hours} ч ${minutes} мин`;
-  if (minutes > 0 && rest === 0) return `${minutes} мин`;
-  if (minutes > 0) return `${minutes} мин ${rest} с`;
-  return `${rest} с`;
+  return `${minutes} мин`;
 }
 
 function formatLeft(seconds: number) {
@@ -77,30 +78,30 @@ function goalColor(seconds: number, goal: Goal) {
   return "#000000";
 }
 
-function hoursField(seconds: number) {
-  return String(Math.round((seconds / 3600) * 100) / 100);
+function minutesField(seconds: number) {
+  return String(Math.round(seconds / 60));
 }
 
 function draftOf(activity: ActivityItem): Draft {
   return {
     id: activity.id,
     name: activity.name,
-    min: activity.goal ? hoursField(activity.goal.min) : "",
-    target: activity.goal ? hoursField(activity.goal.target) : "",
-    max: activity.goal ? hoursField(activity.goal.max) : "",
+    min: activity.goal ? minutesField(activity.goal.min) : "",
+    target: activity.goal ? minutesField(activity.goal.target) : "",
+    max: activity.goal ? minutesField(activity.goal.max) : "",
   };
 }
 
-function parseHours(value: string) {
-  const trimmed = value.trim().replace(",", ".");
+function parseMinutes(value: string) {
+  const trimmed = value.trim();
   if (!trimmed) return null;
-  const hours = Number(trimmed);
-  if (!Number.isFinite(hours)) return Number.NaN;
-  return hours;
+  const minutes = Number(trimmed);
+  if (!Number.isInteger(minutes)) return Number.NaN;
+  return minutes;
 }
 
 function readGoal(draft: Draft) {
-  const values = [parseHours(draft.min), parseHours(draft.target), parseHours(draft.max)];
+  const values = [parseMinutes(draft.min), parseMinutes(draft.target), parseMinutes(draft.max)];
   if (values.every((value) => value == null)) return null;
   if (values.some((value) => value == null || Number.isNaN(value))) throw new Error("Укажите минимум, 100% и максимум");
   return { min: values[0] as number, target: values[1] as number, max: values[2] as number };
@@ -149,6 +150,7 @@ export function ActivityBoard({ initialActivities }: { initialActivities: Activi
   const [name, setName] = useState("");
   const [editing, setEditing] = useState<Draft | null>(null);
   const [open, setOpen] = useState<ActivityItem | null>(null);
+  const [adding, setAdding] = useState<Adding | null>(null);
   const [week, setWeek] = useState<Map<number, number> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -203,6 +205,41 @@ export function ActivityBoard({ initialActivities }: { initialActivities: Activi
       setEditing(null);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Не удалось сохранить активность");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function addTime(event: React.FormEvent) {
+    event.preventDefault();
+    if (!adding || pending) return;
+    const minutes = Number(adding.minutes);
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+      setError("Введите минуты от 1 до 1440");
+      return;
+    }
+    let endedAt: string;
+    try {
+      endedAt = endedAtOnLocalDate(adding.date);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Некорректная дата");
+      return;
+    }
+    setPending(true);
+    setError(null);
+    try {
+      await logActivityTime(adding.id, minutes * 60, endedAt);
+      const range = weekRange();
+      if (endedAt >= range.from && endedAt < range.to) {
+        setWeek((current) => {
+          const next = new Map(current);
+          next.set(adding.id, (next.get(adding.id) ?? 0) + minutes * 60);
+          return next;
+        });
+      }
+      setAdding(null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Не удалось добавить время");
     } finally {
       setPending(false);
     }
@@ -287,9 +324,9 @@ export function ActivityBoard({ initialActivities }: { initialActivities: Activi
                   <Input
                     value={editing.min}
                     onChange={(event) => setEditing({ ...editing, min: event.target.value })}
-                    inputMode="decimal"
-                    aria-label="Минимум, часы"
-                    placeholder="ч"
+                    inputMode="numeric"
+                    aria-label="Минимум, минуты"
+                    placeholder="мин"
                     className="h-10"
                   />
                 </label>
@@ -298,9 +335,9 @@ export function ActivityBoard({ initialActivities }: { initialActivities: Activi
                   <Input
                     value={editing.target}
                     onChange={(event) => setEditing({ ...editing, target: event.target.value })}
-                    inputMode="decimal"
-                    aria-label="100%, часы"
-                    placeholder="ч"
+                    inputMode="numeric"
+                    aria-label="100%, минуты"
+                    placeholder="мин"
                     className="h-10"
                   />
                 </label>
@@ -309,14 +346,14 @@ export function ActivityBoard({ initialActivities }: { initialActivities: Activi
                   <Input
                     value={editing.max}
                     onChange={(event) => setEditing({ ...editing, max: event.target.value })}
-                    inputMode="decimal"
-                    aria-label="Максимум, часы"
-                    placeholder="ч"
+                    inputMode="numeric"
+                    aria-label="Максимум, минуты"
+                    placeholder="мин"
                     className="h-10"
                   />
                 </label>
               </div>
-              <p className="text-xs text-muted-foreground">Часы за неделю</p>
+              <p className="text-xs text-muted-foreground">Минуты за неделю</p>
               <div className="flex gap-2">
                 <Button type="submit" className="h-10" disabled={pending}>
                   Сохранить
@@ -346,6 +383,15 @@ export function ActivityBoard({ initialActivities }: { initialActivities: Activi
                   </>
                 ) : null}
               </button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={`Добавить время ${activity.name}`}
+                onClick={() => setAdding({ id: activity.id, name: activity.name, minutes: "", date: localDateInput() })}
+              >
+                <Plus />
+              </Button>
               <Button type="button" variant="ghost" size="icon" aria-label={`Изменить ${activity.name}`} onClick={() => setEditing(draftOf(activity))}>
                 <Pencil />
               </Button>
@@ -356,6 +402,34 @@ export function ActivityBoard({ initialActivities }: { initialActivities: Activi
           ),
         )}
       </div>
+      <Dialog open={adding != null} onOpenChange={(open) => !open && setAdding(null)}>
+        <DialogContent>
+          <DialogTitle>{adding ? `Добавить время · ${adding.name}` : "Добавить время"}</DialogTitle>
+          <form className="mt-3 flex flex-col gap-3" onSubmit={(event) => void addTime(event)}>
+            <Input
+              value={adding?.minutes ?? ""}
+              onChange={(event) => adding && setAdding({ ...adding, minutes: event.target.value })}
+              inputMode="numeric"
+              aria-label="Минуты"
+              placeholder="Минуты"
+              required
+              className="h-10"
+            />
+            <Input
+              type="date"
+              value={adding?.date ?? ""}
+              onChange={(event) => adding && setAdding({ ...adding, date: event.target.value })}
+              aria-label="Дата"
+              max={localDateInput()}
+              required
+              className="h-10"
+            />
+            <Button type="submit" className="h-10" disabled={pending}>
+              Добавить
+            </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
     </Shell>
   );
 }

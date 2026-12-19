@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Wrench } from "lucide-react";
+import { Activity, Wrench } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { logout } from "@/lib/auth-actions";
 import { cn } from "@/lib/utils";
@@ -25,6 +25,14 @@ export function TopBar({ name }: { name: string }) {
             <span />
           )}
           <div className="flex items-center gap-1">
+            <Link
+              href="/tools/activities"
+              className={cn(buttonVariants({ variant: "ghost", size: "icon" }))}
+              aria-label="Активности"
+              title="Активности"
+            >
+              <Activity />
+            </Link>
             <Link
               href="/tools"
               className={cn(buttonVariants({ variant: "ghost", size: "icon" }))}
@@ -50,6 +58,7 @@ function backHref(pathname: string) {
   const nested = pathname.match(/^\/decks\/(\d+)\/.+/);
   if (nested) return `/decks/${nested[1]}`;
   if (pathname.startsWith("/tools/activities/")) return "/tools/activities";
+  if (pathname === "/tools/activities") return "/";
   if (pathname.startsWith("/tools/")) return "/tools";
   if (pathname !== "/") return "/";
   return null;

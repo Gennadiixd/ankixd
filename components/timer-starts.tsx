@@ -2,14 +2,15 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { Play, Plus } from "lucide-react";
 import { BlackStage } from "@/components/black-stage";
 import { CountdownTimer } from "@/components/countdown-timer";
 import { cn } from "@/lib/utils";
 
 const PRESETS = [10, 20, 25, 45];
 
-const startClass =
-  "inline-flex h-10 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-white/25 px-4 text-sm hover:bg-white/10";
+const playClass =
+  "inline-flex size-10 cursor-pointer items-center justify-center rounded-full border border-white/25 hover:bg-white/10";
 
 export function TimerStarts({
   title,
@@ -23,9 +24,11 @@ export function TimerStarts({
   showRunningTitle?: boolean;
 }) {
   const [custom, setCustom] = useState("");
+  const [customOpen, setCustomOpen] = useState(false);
   const [active, setActive] = useState<{ minutes: number; id: string } | null>(null);
 
   function start(minutes: number) {
+    setCustomOpen(false);
     setActive({ minutes, id: String(Date.now()) });
   }
 
@@ -46,7 +49,7 @@ export function TimerStarts({
 
   return (
     <BlackStage scroll>
-      <div className="mx-auto flex min-h-full w-full max-w-lg flex-col gap-3 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+      <div className="mx-auto flex min-h-full w-full max-w-lg flex-col gap-4 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]">
         {"href" in back ? (
           <Link href={back.href} className={backClass}>
             Назад
@@ -57,39 +60,65 @@ export function TimerStarts({
           </button>
         )}
         <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
-        {PRESETS.map((minutes) => (
-          <div key={minutes} className="flex items-center justify-between gap-3 rounded-xl border border-white/15 px-4 py-3">
-            <span className="text-base">{minutes} мин</span>
-            <button type="button" className={startClass} onClick={() => start(minutes)}>
-              Старт
-            </button>
-          </div>
-        ))}
-        <form
-          className="flex items-center gap-2 rounded-xl border border-white/15 px-3 py-3"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const minutes = Number(custom);
-            if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) return;
-            start(minutes);
-          }}
-        >
-          <input
-            value={custom}
-            onChange={(event) => setCustom(event.target.value)}
-            inputMode="numeric"
-            min={1}
-            max={1440}
-            required
-            placeholder="Свои минуты"
-            aria-label="Свои минуты"
-            className="h-10 min-w-0 flex-1 bg-transparent px-1 text-base outline-none placeholder:text-white/40"
-          />
-          <button type="submit" className={cn(startClass)}>
-            Старт
+        <div className="grid grid-cols-4 gap-2">
+          {PRESETS.map((minutes) => (
+            <div key={minutes} className="flex flex-col items-center gap-3 rounded-xl border border-white/15 px-2 py-3">
+              <span className="text-2xl leading-none font-medium tabular-nums">{minutes}</span>
+              <span className="-mt-2 text-xs text-white/50">мин</span>
+              <button type="button" className={playClass} aria-label={`Старт ${minutes} мин`} onClick={() => start(minutes)}>
+                <Play className="size-4 fill-current" />
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            className="col-span-4 flex h-12 cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-white/25 text-sm text-white/80 hover:bg-white/10"
+            onClick={() => setCustomOpen(true)}
+          >
+            <Plus className="size-4" />
+            Своё время
           </button>
-        </form>
+        </div>
       </div>
+      {customOpen ? (
+        <div className="fixed inset-0 z-10 flex items-center justify-center bg-black/70 px-4">
+          <form
+            className="flex w-full max-w-xs flex-col gap-3 rounded-xl bg-zinc-900 p-4 ring-1 ring-white/15"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const minutes = Number(custom);
+              if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) return;
+              start(minutes);
+            }}
+          >
+            <p className="text-base font-medium">Сколько минут</p>
+            <input
+              value={custom}
+              onChange={(event) => setCustom(event.target.value)}
+              inputMode="numeric"
+              min={1}
+              max={1440}
+              required
+              autoFocus
+              placeholder="Минуты"
+              aria-label="Свои минуты"
+              className="h-10 rounded-lg border border-white/20 bg-transparent px-3 text-base outline-none placeholder:text-white/40"
+            />
+            <div className="flex gap-2">
+              <button type="submit" className="inline-flex h-10 flex-1 cursor-pointer items-center justify-center rounded-lg border border-white/25 text-sm hover:bg-white/10">
+                Старт
+              </button>
+              <button
+                type="button"
+                className="inline-flex h-10 flex-1 cursor-pointer items-center justify-center rounded-lg text-sm text-white/70 hover:bg-white/10"
+                onClick={() => setCustomOpen(false)}
+              >
+                Отмена
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
     </BlackStage>
   );
 }

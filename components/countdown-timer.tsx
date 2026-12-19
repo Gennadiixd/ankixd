@@ -8,9 +8,9 @@ const controlClass =
   "inline-flex h-12 flex-1 cursor-pointer items-center justify-center rounded-lg border border-white/25 text-base hover:bg-white/10 disabled:pointer-events-none disabled:opacity-40";
 
 const washCss = `
-.timer-wash-layer { opacity: 0; overflow: hidden; background: oklch(0.24 0.02 250); transition: opacity 2.8s ease; }
+.timer-wash-layer { opacity: 0; overflow: hidden; background: oklch(0.24 0.02 250); transition: opacity 3.5s ease; }
 .timer-wash-layer.is-done { opacity: 1; }
-.timer-wash { position: absolute; inset: -35%; filter: blur(64px); animation: timer-wash 22s ease-in-out infinite; }
+.timer-wash { position: absolute; inset: -35%; filter: blur(64px); will-change: transform; animation: timer-wash 27.5s linear infinite; }
 .timer-wash-a {
   background:
     radial-gradient(circle at 28% 36%, oklch(0.46 0.06 235) 0%, transparent 54%),
@@ -18,16 +18,25 @@ const washCss = `
     radial-gradient(circle at 46% 80%, oklch(0.43 0.05 35) 0%, transparent 48%);
 }
 .timer-wash-b {
-  animation-duration: 30s;
-  animation-direction: reverse;
+  animation-name: timer-wash-b;
+  animation-duration: 37.5s;
   background:
     radial-gradient(circle at 66% 26%, oklch(0.45 0.055 285) 0%, transparent 52%),
     radial-gradient(circle at 20% 70%, oklch(0.44 0.05 95) 0%, transparent 50%);
 }
 @keyframes timer-wash {
   0% { transform: translate3d(-8%, -6%, 0) scale(1); }
+  25% { transform: translate3d(4%, -8%, 0) scale(1.05); }
   50% { transform: translate3d(10%, 8%, 0) scale(1.1); }
+  75% { transform: translate3d(-6%, 7%, 0) scale(1.04); }
   100% { transform: translate3d(-8%, -6%, 0) scale(1); }
+}
+@keyframes timer-wash-b {
+  0% { transform: translate3d(8%, 5%, 0) scale(1.02); }
+  25% { transform: translate3d(-5%, 8%, 0) scale(1.08); }
+  50% { transform: translate3d(-9%, -6%, 0) scale(1); }
+  75% { transform: translate3d(6%, -7%, 0) scale(1.06); }
+  100% { transform: translate3d(8%, 5%, 0) scale(1.02); }
 }
 @media (prefers-reduced-motion: reduce) {
   .timer-wash { animation: none; }

@@ -14,12 +14,12 @@ import { cn } from "@/lib/utils";
 const SHORT_WAIT_MS = 15 * 60 * 1000;
 
 function formatReviewTime(ms: number) {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const seconds = total % 60;
-  const clock = [minutes, seconds].map((part) => String(part).padStart(2, "0")).join(":");
-  return hours > 0 ? `${hours}:${clock}` : clock;
+  const total = Math.max(0, Math.floor(ms / 60_000));
+  const hours = Math.floor(total / 60);
+  const minutes = total % 60;
+  if (hours > 0 && minutes === 0) return `${hours} ч`;
+  if (hours > 0) return `${hours} ч ${minutes} мин`;
+  return `${minutes} мин`;
 }
 
 function ReviewTimer() {
@@ -369,24 +369,22 @@ export function ReviewSession({
             {mode === null ? (
               "Выберите порядок"
             ) : (
-              <span className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              <span className="flex flex-col items-start gap-0.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-2.5 sm:gap-y-1">
                 <span>
                   {paused ? `Проверка ${remaining}` : current ? `Осталось ${remaining}` : "Сессия"}
                   {tagLabel ? ` · ${tagLabel}` : ""}
                 </span>
-                <span className="text-muted-foreground" aria-hidden>-</span>
-                <span className="inline-flex items-center gap-2">
-                  <span className="font-medium text-success">Вспомнил {answered.remembered}</span>
-                  <span className="text-muted-foreground" aria-hidden>-</span>
-                  <button
-                    type="button"
-                    className="font-medium text-destructive enabled:cursor-pointer enabled:underline-offset-4 enabled:hover:underline disabled:cursor-default"
-                    disabled={missed.length === 0}
-                    onClick={startDrill}
-                  >
-                    Не вспомнил {missed.length}
-                  </button>
-                </span>
+                <span className="hidden text-muted-foreground sm:inline" aria-hidden>-</span>
+                <span className="font-medium text-success">Вспомнил {answered.remembered}</span>
+                <span className="hidden text-muted-foreground sm:inline" aria-hidden>-</span>
+                <button
+                  type="button"
+                  className="font-medium text-destructive enabled:cursor-pointer enabled:underline-offset-4 enabled:hover:underline disabled:cursor-default"
+                  disabled={missed.length === 0}
+                  onClick={startDrill}
+                >
+                  Не вспомнил {missed.length}
+                </button>
               </span>
             )}
           </div>

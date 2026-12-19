@@ -7,12 +7,30 @@ function plural(count: number, one: string, few: string, many: string) {
   return many;
 }
 
+export function localDateInput(date = new Date()) {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+export function endedAtOnLocalDate(day: string, now = new Date()) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!match) throw new Error("Некорректная дата");
+  const ended = new Date(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    now.getHours(),
+    now.getMinutes(),
+    now.getSeconds(),
+    now.getMilliseconds(),
+  );
+  if (Number.isNaN(ended.getTime()) || localDateInput(ended) !== day) throw new Error("Некорректная дата");
+  return ended.toISOString();
+}
+
 export function formatInterval(from: Date, to: Date | string | number) {
   const ms = new Date(to).getTime() - from.getTime();
-  if (ms < 60_000) {
-    const seconds = Math.max(1, Math.ceil(ms / 1000));
-    return `${seconds} ${plural(seconds, "секунда", "секунды", "секунд")}`;
-  }
+  if (ms < 60_000) return "меньше минуты";
   const minutes = Math.round(ms / 60_000);
   if (minutes < 60) {
     return `${minutes} ${plural(minutes, "минута", "минуты", "минут")}`;

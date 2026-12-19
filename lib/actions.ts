@@ -300,13 +300,17 @@ export async function deleteActivity(id: number) {
   refreshActivities();
 }
 
-export async function logActivityTime(activityId: number, seconds: number) {
-  await repo.logActivityTime(activityId, seconds);
+export async function logActivityTime(activityId: number, seconds: number, endedAt?: string) {
+  await repo.logActivityTime(activityId, seconds, endedAt);
   refreshActivities();
 }
 
 export async function loadActivityReport(from: string, to: string) {
   return await repo.activityReport(from, to);
+}
+
+export async function loadActivityGoalHistory() {
+  return await repo.activityGoalHistory();
 }
 
 export async function updateActivityLog(id: number, seconds: number, endedAt: string) {
