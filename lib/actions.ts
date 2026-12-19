@@ -322,3 +322,13 @@ export async function deleteActivityLog(id: number) {
   await repo.deleteActivityLog(id);
   refreshActivities();
 }
+
+export async function finishReviewStudy(
+  scope: "deck" | "folder",
+  scopeId: number,
+  activityId: number | null,
+  seconds: number,
+) {
+  await repo.finishReviewStudy(scope, scopeId, activityId, seconds);
+  refreshActivities();
+}

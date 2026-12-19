@@ -1098,3 +1098,51 @@ export async function deleteActivityLog(id: number) {
   const result = getDb().prepare(`DELETE FROM activity_logs WHERE id = ? AND user_id = ?`).run(id, userId);
   if (result.changes === 0) throw new AppError("Запись не найдена");
 }
+
+export type ReviewActivityScope = "deck" | "folder";
+
+async function requireReviewScope(scope: ReviewActivityScope, scopeId: number) {
+  if (scope === "deck") await requireDeck(scopeId);
+  else await requireFolder(scopeId);
+}
+
+export async function reviewActivityDefault(scope: ReviewActivityScope, scopeId: number) {
+  const userId = await requireUserId();
+  await requireReviewScope(scope, scopeId);
+  const row = getDb()
+    .prepare(
+      `SELECT a.id
+       FROM review_activities r
+       JOIN activities a ON a.id = r.activity_id
+       WHERE r.user_id = ? AND r.scope = ? AND r.scope_id = ? AND a.user_id = ? AND a.deleted_at IS NULL`,
+    )
+    .get(userId, scope, scopeId, userId) as { id: number } | undefined;
+  return row?.id ?? null;
+}
+
+export async function finishReviewStudy(
+  scope: ReviewActivityScope,
+  scopeId: number,
+  activityId: number | null,
+  seconds: number,
+) {
+  const userId = await requireUserId();
+  await requireReviewScope(scope, scopeId);
+  if (activityId != null) {
+    const activity = getDb()
+      .prepare(`SELECT id FROM activities WHERE id = ? AND user_id = ? AND deleted_at IS NULL`)
+      .get(activityId, userId) as { id: number } | undefined;
+    if (!activity) throw new AppError("Активность не найдена");
+  }
+  getDb()
+    .prepare(
+      `INSERT INTO review_activities (user_id, scope, scope_id, activity_id)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(user_id, scope, scope_id) DO UPDATE SET activity_id = excluded.activity_id`,
+    )
+    .run(userId, scope, scopeId, activityId);
+  if (activityId == null) return;
+  const duration = Math.min(Math.max(0, Math.round(seconds)), 24 * 60 * 60);
+  if (duration < 1) return;
+  await logActivityTime(activityId, duration);
+}

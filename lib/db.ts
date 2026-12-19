@@ -168,6 +168,14 @@ function migrate(db: Database.Database) {
 
     CREATE INDEX IF NOT EXISTS idx_activities_user ON activities (user_id, deleted_at);
     CREATE INDEX IF NOT EXISTS idx_activity_logs_user_ended ON activity_logs (user_id, ended_at);
+
+    CREATE TABLE IF NOT EXISTS review_activities (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      scope TEXT NOT NULL CHECK (scope IN ('deck', 'folder')),
+      scope_id INTEGER NOT NULL,
+      activity_id INTEGER REFERENCES activities(id) ON DELETE SET NULL,
+      PRIMARY KEY (user_id, scope, scope_id)
+    );
   `);
   const activityColumns = new Set(
     (db.prepare(`PRAGMA table_info(activities)`).all() as { name: string }[]).map((column) => column.name),

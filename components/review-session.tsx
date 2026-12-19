@@ -1,17 +1,50 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { ArchiveRestore, Eye, Layers, Pause, Play, Shuffle, Undo2 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { FieldView } from "@/components/field-view";
 import { Button } from "@/components/ui/button";
-import { gradePreview, reviewCard, suspendCard, undoReview, unsuspendCard } from "@/lib/actions";
+import { finishReviewStudy, gradePreview, reviewCard, suspendCard, undoReview, unsuspendCard } from "@/lib/actions";
 import { formatInterval } from "@/lib/format";
 import type { GradePreview, ReviewMode, SessionCard } from "@/lib/types";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 const SHORT_WAIT_MS = 15 * 60 * 1000;
+
+type ReviewProgress = {
+  remembered: number;
+  forgotten: number;
+  missed: { card: QueueCard; times: number }[];
+};
+
+function reviewProgressKey(
+  scope: "deck" | "folder",
+  id: number,
+  mode: ReviewMode,
+  suspended: boolean,
+  tagsQuery?: string,
+) {
+  return `ankixd-review:${scope}:${id}:${mode}:${suspended ? 1 : 0}:${tagsQuery ?? ""}`;
+}
+
+function readReviewProgress(key: string): ReviewProgress | null {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ReviewProgress;
+    if (!Number.isInteger(parsed.remembered) || !Number.isInteger(parsed.forgotten) || !Array.isArray(parsed.missed)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeReviewProgress(key: string, progress: ReviewProgress) {
+  sessionStorage.setItem(key, JSON.stringify(progress));
+}
 
 function formatReviewTime(ms: number) {
   const total = Math.max(0, Math.floor(ms / 60_000));
@@ -22,8 +55,17 @@ function formatReviewTime(ms: number) {
   return `${minutes} мин`;
 }
 
-function ReviewTimer() {
-  const elapsedRef = useRef(0);
+function ReviewTimer({
+  elapsedRef,
+  activities,
+  activityId,
+  onActivity,
+}: {
+  elapsedRef: RefObject<number>;
+  activities: { id: number; name: string }[];
+  activityId: number | null;
+  onActivity: (id: number | null) => void;
+}) {
   const [elapsedMs, setElapsedMs] = useState(0);
   const [running, setRunning] = useState(true);
 
@@ -36,19 +78,34 @@ function ReviewTimer() {
       setElapsedMs(next);
     }, 250);
     return () => window.clearInterval(id);
-  }, [running]);
+  }, [elapsedRef, running]);
 
   return (
-    <div className="flex items-center justify-center gap-3 text-sm text-muted-foreground">
-      <span className="tabular-nums tracking-wide">{formatReviewTime(elapsedMs)}</span>
-      <button
-        type="button"
-        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2 hover:bg-muted hover:text-foreground"
-        onClick={() => setRunning((value) => !value)}
+    <div className="flex flex-col items-center gap-2">
+      <select
+        aria-label="Активность"
+        className="h-8 max-w-full rounded-lg border border-input bg-background px-2 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+        value={activityId ?? ""}
+        onChange={(event) => onActivity(event.target.value ? Number(event.target.value) : null)}
       >
-        {running ? <Pause className="size-3.5" aria-hidden /> : <Play className="size-3.5" aria-hidden />}
-        {running ? "Пауза" : "Продолжить"}
-      </button>
+        <option value="">Активность</option>
+        {activities.map((activity) => (
+          <option key={activity.id} value={activity.id}>
+            {activity.name}
+          </option>
+        ))}
+      </select>
+      <div className="flex items-center justify-center gap-3 text-sm text-muted-foreground">
+        <span className="tabular-nums tracking-wide">{formatReviewTime(elapsedMs)}</span>
+        <button
+          type="button"
+          className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2 hover:bg-muted hover:text-foreground"
+          onClick={() => setRunning((value) => !value)}
+        >
+          {running ? <Pause className="size-3.5" aria-hidden /> : <Play className="size-3.5" aria-hidden />}
+          {running ? "Пауза" : "Продолжить"}
+        </button>
+      </div>
     </div>
   );
 }
@@ -110,6 +167,9 @@ export function ReviewSession({
   titleHref = `/decks/${deckId}`,
   doneHref = `/decks/${deckId}`,
   doneLabel = "К колоде",
+  activityScope,
+  activities,
+  defaultActivityId,
 }: {
   deckId: number;
   deckName: string;
@@ -122,7 +182,11 @@ export function ReviewSession({
   titleHref?: string;
   doneHref?: string;
   doneLabel?: string;
+  activityScope: "deck" | "folder";
+  activities: { id: number; name: string }[];
+  defaultActivityId: number | null;
 }) {
+  const router = useRouter();
   const [queue, setQueue] = useState<QueueCard[]>(() => (mode ? buildQueue(initialCards, mode) : []));
   const [deferred, setDeferred] = useState<{ dueAt: number; card: QueueCard }[]>([]);
   const [revealed, setRevealed] = useState(false);
@@ -134,7 +198,35 @@ export function ReviewSession({
   const [missed, setMissed] = useState<{ card: QueueCard; times: number }[]>([]);
   const [paused, setPaused] = useState<{ queue: QueueCard[]; deferred: { dueAt: number; card: QueueCard }[] } | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [activityId, setActivityId] = useState<number | null>(defaultActivityId);
+  const [finishing, setFinishing] = useState(false);
+  const [progressReady, setProgressReady] = useState(false);
   const saving = useRef(new Set<number>());
+  const elapsedRef = useRef(0);
+  const logged = useRef(false);
+  const progressKey = mode ? reviewProgressKey(activityScope, deckId, mode, suspended, tagsQuery) : null;
+
+  useEffect(() => {
+    if (!progressKey) {
+      setProgressReady(true);
+      return;
+    }
+    const saved = readReviewProgress(progressKey);
+    if (saved) {
+      setAnswered({ remembered: saved.remembered, forgotten: saved.forgotten });
+      setMissed(saved.missed);
+    }
+    setProgressReady(true);
+  }, [progressKey]);
+
+  useEffect(() => {
+    if (!progressReady || !progressKey) return;
+    writeReviewProgress(progressKey, {
+      remembered: answered.remembered,
+      forgotten: answered.forgotten,
+      missed,
+    });
+  }, [answered.forgotten, answered.remembered, missed, progressKey, progressReady]);
 
   const current = queue[0];
   const remaining = queue.length + deferred.length;
@@ -251,7 +343,7 @@ export function ReviewSession({
     function onKey(event: KeyboardEvent) {
       if (!current) return;
       const target = event.target;
-      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return;
       if (!revealed && (event.key === " " || event.key === "Enter")) {
         event.preventDefault();
         setRevealed(true);
@@ -335,6 +427,23 @@ export function ReviewSession({
     return `${choosePath}?${params.toString()}`;
   }
 
+  async function finishStudy(href: string) {
+    if (finishing) return;
+    setFinishing(true);
+    setError(null);
+    try {
+      if (!logged.current) {
+        await finishReviewStudy(activityScope, deckId, activityId, Math.round(elapsedRef.current / 1000));
+        logged.current = true;
+      }
+      if (progressKey) sessionStorage.removeItem(progressKey);
+      router.push(href);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Не удалось сохранить время");
+      setFinishing(false);
+    }
+  }
+
   function shuffleQueue() {
     setRevealed(false);
     setQueue((items) => {
@@ -390,9 +499,14 @@ export function ReviewSession({
           </div>
         </div>
         {current ? (
-          <Link href="/" className={cn(buttonVariants({ variant: "outline" }), "h-9 shrink-0")}>
+          <button
+            type="button"
+            className={cn(buttonVariants({ variant: "outline" }), "h-9 shrink-0")}
+            disabled={finishing}
+            onClick={() => void finishStudy("/")}
+          >
             Закончить
-          </Link>
+          </button>
         ) : null}
       </header>
 
@@ -520,12 +634,22 @@ export function ReviewSession({
           ) : (
             <p className="text-sm text-muted-foreground">В этой очереди карточек больше нет.</p>
           )}
-          <Link href={doneHref} className={cn(buttonVariants(), "h-10")}>
+          <button
+            type="button"
+            className={cn(buttonVariants(), "h-10")}
+            disabled={finishing}
+            onClick={() => void finishStudy(doneHref)}
+          >
             {doneLabel}
-          </Link>
+          </button>
         </div>
           )}
-          <ReviewTimer />
+          <ReviewTimer
+            elapsedRef={elapsedRef}
+            activities={activities}
+            activityId={activityId}
+            onActivity={setActivityId}
+          />
         </div>
       ) : null}
     </div>
