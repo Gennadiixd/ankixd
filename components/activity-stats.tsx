@@ -158,6 +158,48 @@ function formatWhen(iso: string) {
   return new Intl.DateTimeFormat("ru", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
 }
 
+function collapsedRows(logs: Report["logs"], period: Period, range: { from: string; to: string }) {
+  if (period === "day") return null;
+  const from = new Date(range.from);
+  const to = new Date(range.to).getTime();
+  const dayLabel = new Intl.DateTimeFormat("ru", { weekday: "short", day: "numeric", month: "short" });
+  const weekDay = new Intl.DateTimeFormat("ru", { day: "numeric", month: "short" });
+  const rows: { key: string; label: string; seconds: number }[] = [];
+  if (period === "week") {
+    for (let cursor = startOfDay(from); cursor.getTime() < to; cursor.setDate(cursor.getDate() + 1)) {
+      const start = cursor.getTime();
+      const end = new Date(cursor);
+      end.setDate(end.getDate() + 1);
+      rows.push({
+        key: cursor.toISOString(),
+        label: dayLabel.format(cursor),
+        seconds: logs.reduce((sum, log) => {
+          const at = new Date(log.endedAt).getTime();
+          return at >= start && at < end.getTime() ? sum + log.seconds : sum;
+        }, 0),
+      });
+    }
+    return rows;
+  }
+  for (let cursor = startOfWeek(from); cursor.getTime() < to; cursor.setDate(cursor.getDate() + 7)) {
+    const weekFrom = Math.max(cursor.getTime(), from.getTime());
+    const weekEnd = new Date(cursor);
+    weekEnd.setDate(weekEnd.getDate() + 7);
+    const weekTo = Math.min(weekEnd.getTime(), to);
+    const last = new Date(weekTo);
+    last.setDate(last.getDate() - 1);
+    rows.push({
+      key: cursor.toISOString(),
+      label: `${weekDay.format(new Date(weekFrom))} – ${weekDay.format(last)}`,
+      seconds: logs.reduce((sum, log) => {
+        const at = new Date(log.endedAt).getTime();
+        return at >= weekFrom && at < weekTo ? sum + log.seconds : sum;
+      }, 0),
+    });
+  }
+  return rows;
+}
+
 export function ActivityStats() {
   const [period, setPeriod] = useState<Period>("day");
   const [report, setReport] = useState<Report | null>(null);
@@ -296,6 +338,7 @@ export function ActivityStats() {
           {report.totals.map((item) => {
             const logs = report.logs.filter((log) => log.activityId === item.id);
             const several = logs.length > 1;
+            const buckets = collapsedRows(logs, period, range);
             const goal = summary?.rows.find((row) => row.id === item.id)?.goal ?? null;
             return (
               <div key={item.id} className="rounded-xl bg-card ring-1 ring-foreground/10">
@@ -319,7 +362,14 @@ export function ActivityStats() {
                     )}
                   </span>
                 </div>
-                {logs.map((log) =>
+                {buckets
+                  ? buckets.map((bucket) => (
+                      <div key={bucket.key} className="flex items-center justify-between gap-3 border-t border-foreground/10 px-4 py-3">
+                        <p className="min-w-0 text-sm text-muted-foreground">{bucket.label}</p>
+                        <span className="tabular-nums text-sm">{formatTotal(bucket.seconds)}</span>
+                      </div>
+                    ))
+                  : logs.map((log) =>
                   editing?.id === log.id ? (
                     <form key={log.id} className="flex flex-col gap-2 border-t border-foreground/10 px-4 py-3" onSubmit={(event) => void saveLog(event)}>
                       <Input
