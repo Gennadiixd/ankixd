@@ -2,15 +2,18 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { Popover } from "@base-ui/react/popover";
 import { Activity, Wrench } from "lucide-react";
+import { useBackHref } from "@/components/back-nav";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { logout } from "@/lib/auth-actions";
 import { cn } from "@/lib/utils";
 
 export function TopBar({ name }: { name: string }) {
   const pathname = usePathname();
+  const override = useBackHref();
   if (pathname.startsWith("/tools/timers")) return null;
-  const back = backHref(pathname);
+  const back = override.href ?? backHref(pathname);
 
   return (
     <>
@@ -41,12 +44,22 @@ export function TopBar({ name }: { name: string }) {
             >
               <Wrench />
             </Link>
-            <span className="text-sm text-muted-foreground">{name}</span>
-            <form action={logout}>
-              <Button type="submit" variant="ghost" size="sm">
-                Выйти
-              </Button>
-            </form>
+            <Popover.Root>
+              <Popover.Trigger className="cursor-pointer rounded-md px-2 py-1 text-sm text-muted-foreground hover:bg-muted hover:text-foreground">
+                {name}
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Positioner side="bottom" align="end" sideOffset={6} className="z-[60]">
+                  <Popover.Popup className="rounded-xl bg-popover p-1 text-popover-foreground shadow-lg ring-1 ring-foreground/10 outline-none">
+                    <form action={logout}>
+                      <Button type="submit" variant="ghost" size="sm" className="w-full justify-start">
+                        Выйти
+                      </Button>
+                    </form>
+                  </Popover.Popup>
+                </Popover.Positioner>
+              </Popover.Portal>
+            </Popover.Root>
           </div>
         </div>
       </div>

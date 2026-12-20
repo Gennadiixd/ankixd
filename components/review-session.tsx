@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArchiveRestore, Eye, Layers, Pause, Play, Shuffle, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useBackHref } from "@/components/back-nav";
 import { FieldView } from "@/components/field-view";
 import { Button } from "@/components/ui/button";
 import { finishReviewStudy, gradePreview, reviewCard, suspendCard, undoReview, unsuspendCard } from "@/lib/actions";
@@ -205,6 +206,14 @@ export function ReviewSession({
   const elapsedRef = useRef(0);
   const logged = useRef(false);
   const progressKey = mode ? reviewProgressKey(activityScope, deckId, mode, suspended, tagsQuery) : null;
+  const setBackHref = useBackHref().setHref;
+  const reviewFinished = mode !== null && queue.length === 0 && deferred.length === 0;
+
+  useEffect(() => {
+    if (activityScope !== "deck") return;
+    setBackHref(reviewFinished ? "/" : null);
+    return () => setBackHref(null);
+  }, [activityScope, reviewFinished, setBackHref]);
 
   useEffect(() => {
     if (!progressKey) {
