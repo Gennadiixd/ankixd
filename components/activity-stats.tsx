@@ -29,11 +29,10 @@ function sumLogs(logs: GoalHistory["logs"], activityId: number, from: number, to
   }, 0);
 }
 
-function reachedGoal(seconds: number, goal: { min: number; target: number; max: number }) {
-  if (seconds >= goal.max) return "max";
-  if (seconds >= goal.target) return "100%";
-  if (seconds >= goal.min) return "min";
-  return null;
+function goalLabel(seconds: number, target: number, period: Period) {
+  const reached = seconds >= target ? "цель 100% взята" : "цель 100% не взята";
+  const when = period === "day" ? " за неделю" : "";
+  return `${reached}${when} · 100%(${formatTotal(target)})`;
 }
 
 function weekHits(logs: GoalHistory["logs"], activity: GoalHistory["activities"][number], from: number, to: number) {
@@ -80,9 +79,7 @@ function periodSummary(report: Report, history: GoalHistory, period: Period, ran
       const weekTo = new Date(weekFrom);
       weekTo.setDate(weekTo.getDate() + 7);
       const weekSeconds = period === "week" ? seconds : sumLogs(history.logs, activity.id, weekFrom, weekTo.getTime());
-      const reached = reachedGoal(weekSeconds, activity.goal);
-      const label = reached ? `цель ${reached}` : "цель не взята";
-      goal = period === "day" ? `${label} за неделю` : label;
+      goal = goalLabel(weekSeconds, activity.goal.target, period);
     }
     const current = rows.get(activity.id);
     rows.set(activity.id, {
@@ -179,7 +176,7 @@ function collapsedRows(logs: Report["logs"], period: Period, range: { from: stri
         }, 0),
       });
     }
-    return rows;
+    return rows.filter((row) => row.seconds > 0);
   }
   for (let cursor = startOfWeek(from); cursor.getTime() < to; cursor.setDate(cursor.getDate() + 7)) {
     const weekFrom = Math.max(cursor.getTime(), from.getTime());
@@ -197,7 +194,7 @@ function collapsedRows(logs: Report["logs"], period: Period, range: { from: stri
       }, 0),
     });
   }
-  return rows;
+  return rows.filter((row) => row.seconds > 0);
 }
 
 export function ActivityStats() {

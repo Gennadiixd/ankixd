@@ -323,6 +323,10 @@ export async function deleteActivityLog(id: number) {
   refreshActivities();
 }
 
+export async function rememberReviewActivity(scope: "deck" | "folder", scopeId: number, activityId: number | null) {
+  await repo.rememberReviewActivity(scope, scopeId, activityId);
+}
+
 export async function finishReviewStudy(
   scope: "deck" | "folder",
   scopeId: number,

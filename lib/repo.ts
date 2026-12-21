@@ -1120,11 +1120,10 @@ export async function reviewActivityDefault(scope: ReviewActivityScope, scopeId:
   return row?.id ?? null;
 }
 
-export async function finishReviewStudy(
+export async function rememberReviewActivity(
   scope: ReviewActivityScope,
   scopeId: number,
   activityId: number | null,
-  seconds: number,
 ) {
   const userId = await requireUserId();
   await requireReviewScope(scope, scopeId);
@@ -1141,6 +1140,15 @@ export async function finishReviewStudy(
        ON CONFLICT(user_id, scope, scope_id) DO UPDATE SET activity_id = excluded.activity_id`,
     )
     .run(userId, scope, scopeId, activityId);
+}
+
+export async function finishReviewStudy(
+  scope: ReviewActivityScope,
+  scopeId: number,
+  activityId: number | null,
+  seconds: number,
+) {
+  await rememberReviewActivity(scope, scopeId, activityId);
   if (activityId == null) return;
   const duration = Math.min(Math.max(0, Math.round(seconds)), 24 * 60 * 60);
   if (duration < 1) return;

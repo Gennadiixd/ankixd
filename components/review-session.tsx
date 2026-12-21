@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import { useBackHref } from "@/components/back-nav";
 import { FieldView } from "@/components/field-view";
 import { Button } from "@/components/ui/button";
-import { finishReviewStudy, gradePreview, reviewCard, suspendCard, undoReview, unsuspendCard } from "@/lib/actions";
+import { finishReviewStudy, gradePreview, rememberReviewActivity, reviewCard, suspendCard, undoReview, unsuspendCard } from "@/lib/actions";
 import { formatInterval } from "@/lib/format";
 import type { GradePreview, ReviewMode, SessionCard } from "@/lib/types";
 import { buttonVariants } from "@/components/ui/button";
@@ -657,7 +657,12 @@ export function ReviewSession({
             elapsedRef={elapsedRef}
             activities={activities}
             activityId={activityId}
-            onActivity={setActivityId}
+            onActivity={(id) => {
+              setActivityId(id);
+              void rememberReviewActivity(activityScope, deckId, id).catch((caught: unknown) => {
+                setError(caught instanceof Error ? caught.message : "Не удалось запомнить активность");
+              });
+            }}
           />
         </div>
       ) : null}
