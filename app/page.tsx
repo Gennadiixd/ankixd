@@ -9,7 +9,7 @@ import { FolderSection } from "@/components/folder-section";
 import { CreateDeckDialog, CreateFolderDialog, RenameFolderDialog } from "@/components/home-actions";
 import { FormError, SectionTitle, Shell } from "@/components/shell";
 import { buttonVariants } from "@/components/ui/button";
-import { deleteFolder, shiftDeck } from "@/lib/actions";
+import { deleteFolder, shiftDeck, shiftFolder } from "@/lib/actions";
 import { listHome, listUserFields } from "@/lib/repo";
 import { cn } from "@/lib/utils";
 
@@ -60,7 +60,7 @@ async function HomeBody({
         </section>
       ) : null}
 
-      {folders.map((folder) => {
+      {folders.map((folder, index) => {
         const nested = decks.filter((deck) => deck.folderId === folder.id);
         return (
           <FolderSection
@@ -69,6 +69,36 @@ async function HomeBody({
             name={folder.name}
             actions={
               <>
+                {folders.length > 1 ? (
+                  <div className="flex flex-col">
+                    <form action={shiftFolder}>
+                      <input type="hidden" name="folderId" value={folder.id} />
+                      <input type="hidden" name="direction" value="up" />
+                      <button
+                        type="submit"
+                        disabled={index === 0}
+                        className={cn(buttonVariants({ variant: "ghost", size: "icon-xs" }))}
+                        aria-label="Выше"
+                        title="Выше"
+                      >
+                        <ChevronUp />
+                      </button>
+                    </form>
+                    <form action={shiftFolder}>
+                      <input type="hidden" name="folderId" value={folder.id} />
+                      <input type="hidden" name="direction" value="down" />
+                      <button
+                        type="submit"
+                        disabled={index === folders.length - 1}
+                        className={cn(buttonVariants({ variant: "ghost", size: "icon-xs" }))}
+                        aria-label="Ниже"
+                        title="Ниже"
+                      >
+                        <ChevronDown />
+                      </button>
+                    </form>
+                  </div>
+                ) : null}
                 <Link
                   href={`/folders/${folder.id}/review`}
                   className={cn(buttonVariants({ variant: "outline", size: "icon" }))}

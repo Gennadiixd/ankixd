@@ -75,6 +75,11 @@ function nextDeckPosition(db: BetterSqlite3.Database, userId: number, folderId: 
   return Number(row.pos) + 1;
 }
 
+function nextFolderPosition(db: BetterSqlite3.Database, userId: number) {
+  const row = db.prepare(`SELECT COALESCE(MAX(position), -1) AS pos FROM folders WHERE user_id = ?`).get(userId) as { pos: number };
+  return Number(row.pos) + 1;
+}
+
 function cleanName(value: string, label: string) {
   const name = value.trim();
   if (!name) throw new AppError(`Введите название: ${label}`);
@@ -124,7 +129,7 @@ export async function listHome() {
   const userId = await requireUserId();
   const now = new Date().toISOString();
   const folders = getDb()
-    .prepare(`SELECT id, name FROM folders WHERE user_id = ? ORDER BY name COLLATE NOCASE`)
+    .prepare(`SELECT id, name FROM folders WHERE user_id = ? ORDER BY position, id`)
     .all(userId) as FolderItem[];
   const rows = getDb()
     .prepare(
@@ -159,16 +164,38 @@ export async function listUserFields() {
 export async function listFolders() {
   const userId = await requireUserId();
   return getDb()
-    .prepare(`SELECT id, name FROM folders WHERE user_id = ? ORDER BY name COLLATE NOCASE`)
+    .prepare(`SELECT id, name FROM folders WHERE user_id = ? ORDER BY position, id`)
     .all(userId) as FolderItem[];
 }
 
 export async function createFolder(name: string) {
   const userId = await requireUserId();
   const clean = cleanName(name, "папка");
-  getDb()
-    .prepare(`INSERT INTO folders (user_id, name, created_at) VALUES (?, ?, ?)`)
-    .run(userId, clean, new Date().toISOString());
+  const db = getDb();
+  db.prepare(`INSERT INTO folders (user_id, name, position, created_at) VALUES (?, ?, ?, ?)`).run(
+    userId,
+    clean,
+    nextFolderPosition(db, userId),
+    new Date().toISOString(),
+  );
+}
+
+export async function shiftFolder(id: number, direction: -1 | 1) {
+  const userId = await requireUserId();
+  await requireFolder(id);
+  const db = getDb();
+  const folders = db.prepare(`SELECT id FROM folders WHERE user_id = ? ORDER BY position, id`).all(userId) as { id: number }[];
+  const index = folders.findIndex((item) => item.id === id);
+  const next = index + direction;
+  if (index < 0 || next < 0 || next >= folders.length) return;
+  const ids = folders.map((item) => item.id);
+  const swapped = ids[index];
+  ids[index] = ids[next];
+  ids[next] = swapped;
+  const update = db.prepare(`UPDATE folders SET position = ? WHERE id = ? AND user_id = ?`);
+  db.transaction(() => {
+    ids.forEach((folderId, position) => update.run(position, folderId, userId));
+  })();
 }
 
 export async function renameFolder(id: number, name: string) {
