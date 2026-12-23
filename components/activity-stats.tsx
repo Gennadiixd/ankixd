@@ -32,7 +32,7 @@ function sumLogs(logs: GoalHistory["logs"], activityId: number, from: number, to
 function goalLabel(seconds: number, target: number, period: Period) {
   const reached = seconds >= target ? "цель 100% взята" : "цель 100% не взята";
   const when = period === "day" ? " за неделю" : "";
-  return `${reached}${when} · 100%(${formatTotal(target)})`;
+  return `${reached}${when} · 100% (${formatTotal(target)})`;
 }
 
 function weekHits(logs: GoalHistory["logs"], activity: GoalHistory["activities"][number], from: number, to: number) {

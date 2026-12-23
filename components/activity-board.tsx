@@ -42,7 +42,50 @@ function formatLeft(seconds: number) {
   return formatSpan(Math.round(seconds / 60) * 60);
 }
 
+const MIN_TICK_GAP = 0.1;
+
+function goalScale(seconds: number, maxSeconds: number) {
+  if (maxSeconds <= 0) return 0;
+  if (seconds <= 0) return 0;
+  if (seconds >= maxSeconds) return 1;
+  return seconds / maxSeconds;
+}
+
+function goalMarks(goal: Goal) {
+  let target = goal.target >= goal.max ? 1 : goalScale(goal.target, goal.max);
+  let min = goal.min >= goal.target ? target : goalScale(goal.min, goal.max);
+  if (goal.target < goal.max) target = Math.min(target, 1 - MIN_TICK_GAP);
+  if (goal.min < goal.target) min = Math.min(min, target - MIN_TICK_GAP);
+  min = Math.max(0, min);
+  if (goal.min < goal.target && target - min < MIN_TICK_GAP) {
+    target = Math.min(goal.target < goal.max ? 1 - MIN_TICK_GAP : 1, min + MIN_TICK_GAP);
+  }
+  return { min, target, max: 1 };
+}
+
+function goalFill(seconds: number, goal: Goal) {
+  const marks = goalMarks(goal);
+  const points = [
+    { at: 0, pos: 0 },
+    { at: goal.min, pos: marks.min },
+    { at: goal.target, pos: marks.target },
+    { at: goal.max, pos: marks.max },
+  ].filter((point, index, list) => index === 0 || point.at > list[index - 1].at);
+  const clamped = Math.max(0, Math.min(seconds, goal.max));
+  for (let index = 1; index < points.length; index += 1) {
+    const prev = points[index - 1];
+    const next = points[index];
+    if (clamped <= next.at) {
+      const span = next.at - prev.at;
+      const t = span <= 0 ? 1 : (clamped - prev.at) / span;
+      return prev.pos + (next.pos - prev.pos) * t;
+    }
+  }
+  return 1;
+}
+
 function goalStages(goal: Goal) {
+  const marks = goalMarks(goal);
   const raw = [
     { name: "min", at: goal.min },
     { name: "100%", at: goal.target },
@@ -54,13 +97,18 @@ function goalStages(goal: Goal) {
     if (last && last.at === stage.at) last.names.push(stage.name);
     else groups.push({ at: stage.at, names: [stage.name] });
   }
-  return groups.map((group, index) => ({
-    key: group.names.join("-"),
-    at: group.at,
-    from: index === 0 ? 0 : groups[index - 1].at / goal.max,
-    to: group.at / goal.max,
-    text: `${group.names.join(", ")}(${formatSpan(group.at)})`,
-  }));
+  return groups.map((group, index) => {
+    const to = group.at >= goal.max ? marks.max : group.at >= goal.target ? marks.target : marks.min;
+    const prev = groups[index - 1];
+    const from = !prev ? 0 : prev.at >= goal.max ? marks.max : prev.at >= goal.target ? marks.target : marks.min;
+    return {
+      key: group.names.join("-"),
+      at: group.at,
+      from,
+      to,
+      text: `${group.names.join(", ")} (${formatSpan(group.at)})`,
+    };
+  });
 }
 
 function goalStatus(seconds: number, goal: Goal) {
@@ -108,25 +156,21 @@ function readGoal(draft: Draft) {
 }
 
 function GoalBar({ seconds, goal }: { seconds: number; goal: Goal }) {
-  const width = Math.min(100, (seconds / goal.max) * 100);
+  const width = goalFill(seconds, goal) * 100;
   const stages = goalStages(goal);
   const next = stages.find((stage) => seconds < stage.at);
   return (
     <div className="mt-2">
-      <div className="relative mb-1 h-3.5">
+      <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
         {stages.map((stage) => {
-          const mid = ((stage.from + stage.to) / 2) * 100;
-          const edge = mid <= 18 ? "left" : mid >= 82 ? "right" : "center";
           const reached = seconds >= stage.at;
           return (
             <span
               key={stage.key}
               className={cn(
-                "absolute top-0 whitespace-nowrap text-[10px] leading-none",
+                "whitespace-nowrap text-[10px] leading-none",
                 reached ? "font-medium text-foreground" : stage.key === next?.key ? "text-foreground" : "text-muted-foreground",
-                edge === "center" && "-translate-x-1/2",
               )}
-              style={edge === "left" ? { left: 0 } : edge === "right" ? { right: 0 } : { left: `${mid}%` }}
             >
               {stage.text}
             </span>
