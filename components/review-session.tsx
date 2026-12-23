@@ -306,6 +306,10 @@ export function ReviewSession({
     const card = current;
     if (paused) {
       setRevealed(false);
+      if (rating === 1) {
+        setQueue((items) => [...items.filter((item) => item.key !== card.key), card]);
+        return;
+      }
       setMissed((items) => items.filter((item) => item.card.key !== card.key));
       if (queue.length <= 1) {
         setQueue(paused.queue);
@@ -495,14 +499,13 @@ export function ReviewSession({
                 <span className="hidden text-muted-foreground sm:inline" aria-hidden>-</span>
                 <span className="font-medium text-success">Вспомнил {answered.remembered}</span>
                 <span className="hidden text-muted-foreground sm:inline" aria-hidden>-</span>
-                <button
-                  type="button"
-                  className="font-medium text-destructive enabled:cursor-pointer enabled:underline-offset-4 enabled:hover:underline disabled:cursor-default"
-                  disabled={missed.length === 0}
-                  onClick={startDrill}
-                >
-                  Не вспомнил {missed.length}
-                </button>
+                {missed.length > 0 ? (
+                  <Button type="button" variant="destructive" size="sm" onClick={startDrill}>
+                    Не вспомнил {missed.length}
+                  </Button>
+                ) : (
+                  <span className="font-medium text-destructive">Не вспомнил {missed.length}</span>
+                )}
               </span>
             )}
           </div>
