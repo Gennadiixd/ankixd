@@ -46,7 +46,12 @@ export function FolderSection({
         </button>
         <div className="flex shrink-0 items-center gap-2.5">{actions}</div>
       </div>
-      {open ? children : null}
+      {open ? (
+        <div className="relative flex flex-col gap-2 pl-7">
+          <span className="absolute top-0 bottom-0 left-2 w-px bg-foreground/15" aria-hidden />
+          {children}
+        </div>
+      ) : null}
     </section>
   );
 }
