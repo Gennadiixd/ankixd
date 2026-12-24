@@ -14,6 +14,8 @@ type DeckRow = {
   id: number;
   folder_id: number | null;
   name: string;
+  archived_at: string | null;
+  folder_archived_at: string | null;
 };
 
 type FieldRow = {
@@ -76,7 +78,9 @@ function nextDeckPosition(db: BetterSqlite3.Database, userId: number, folderId: 
 }
 
 function nextFolderPosition(db: BetterSqlite3.Database, userId: number) {
-  const row = db.prepare(`SELECT COALESCE(MAX(position), -1) AS pos FROM folders WHERE user_id = ?`).get(userId) as { pos: number };
+  const row = db
+    .prepare(`SELECT COALESCE(MAX(position), -1) AS pos FROM folders WHERE user_id = ? AND archived_at IS NULL`)
+    .get(userId) as { pos: number };
   return Number(row.pos) + 1;
 }
 
@@ -91,7 +95,12 @@ async function findDeck(id: number) {
   const userId = await requireUserId();
   return (
     (getDb()
-      .prepare(`SELECT id, folder_id, name FROM decks WHERE id = ? AND user_id = ?`)
+      .prepare(
+        `SELECT d.id, d.folder_id, d.name, d.archived_at, f.archived_at AS folder_archived_at
+         FROM decks d
+         LEFT JOIN folders f ON f.id = d.folder_id
+         WHERE d.id = ? AND d.user_id = ?`,
+      )
       .get(id, userId) as DeckRow | undefined) ?? null
   );
 }
@@ -112,7 +121,12 @@ async function requireFolder(id: number) {
 }
 
 async function assertFolder(folderId: number | null) {
-  if (folderId != null) await requireFolder(folderId);
+  if (folderId == null) return;
+  const folder = await requireFolder(folderId);
+  const archived = getDb()
+    .prepare(`SELECT archived_at FROM folders WHERE id = ?`)
+    .get(folder.id) as { archived_at: string | null };
+  if (archived.archived_at) throw new AppError("Папка в архиве");
 }
 
 function listFieldRows(deckId: number) {
@@ -129,7 +143,7 @@ export async function listHome() {
   const userId = await requireUserId();
   const now = new Date().toISOString();
   const folders = getDb()
-    .prepare(`SELECT id, name FROM folders WHERE user_id = ? ORDER BY position, id`)
+    .prepare(`SELECT id, name FROM folders WHERE user_id = ? AND archived_at IS NULL ORDER BY position, id`)
     .all(userId) as FolderItem[];
   const rows = getDb()
     .prepare(
@@ -140,11 +154,36 @@ export async function listHome() {
               COUNT(c.id) AS cardCount
        FROM decks d
        LEFT JOIN cards c ON c.deck_id = d.id
-       WHERE d.user_id = ?
+       LEFT JOIN folders f ON f.id = d.folder_id
+       WHERE d.user_id = ? AND d.archived_at IS NULL AND (d.folder_id IS NULL OR f.archived_at IS NULL)
        GROUP BY d.id
        ORDER BY d.position, d.id`,
     )
     .all(now, userId) as DeckSummary[];
+  return { folders, decks: rows };
+}
+
+export async function listArchive() {
+  const userId = await requireUserId();
+  const now = new Date().toISOString();
+  const folders = getDb()
+    .prepare(`SELECT id, name FROM folders WHERE user_id = ? AND archived_at IS NOT NULL ORDER BY archived_at DESC, id`)
+    .all(userId) as FolderItem[];
+  const rows = getDb()
+    .prepare(
+      `SELECT d.id, d.folder_id AS folderId, d.name, f.name AS folderName, f.archived_at AS folderArchivedAt,
+              COALESCE(SUM(CASE WHEN c.suspended = 0 AND c.state = 0 THEN 1 ELSE 0 END), 0) AS newCount,
+              COALESCE(SUM(CASE WHEN c.suspended = 0 AND c.id IS NOT NULL AND c.state != 0 AND c.due_at <= ? THEN 1 ELSE 0 END), 0) AS dueCount,
+              COALESCE(SUM(CASE WHEN c.suspended = 1 THEN 1 ELSE 0 END), 0) AS suspendedCount,
+              COUNT(c.id) AS cardCount
+       FROM decks d
+       LEFT JOIN cards c ON c.deck_id = d.id
+       LEFT JOIN folders f ON f.id = d.folder_id
+       WHERE d.user_id = ? AND (d.archived_at IS NOT NULL OR f.archived_at IS NOT NULL)
+       GROUP BY d.id
+       ORDER BY d.position, d.id`,
+    )
+    .all(now, userId) as (DeckSummary & { folderName: string | null; folderArchivedAt: string | null })[];
   return { folders, decks: rows };
 }
 
@@ -164,7 +203,7 @@ export async function listUserFields() {
 export async function listFolders() {
   const userId = await requireUserId();
   return getDb()
-    .prepare(`SELECT id, name FROM folders WHERE user_id = ? ORDER BY position, id`)
+    .prepare(`SELECT id, name FROM folders WHERE user_id = ? AND archived_at IS NULL ORDER BY position, id`)
     .all(userId) as FolderItem[];
 }
 
@@ -184,7 +223,9 @@ export async function shiftFolder(id: number, direction: -1 | 1) {
   const userId = await requireUserId();
   await requireFolder(id);
   const db = getDb();
-  const folders = db.prepare(`SELECT id FROM folders WHERE user_id = ? ORDER BY position, id`).all(userId) as { id: number }[];
+  const folders = db
+    .prepare(`SELECT id FROM folders WHERE user_id = ? AND archived_at IS NULL ORDER BY position, id`)
+    .all(userId) as { id: number }[];
   const index = folders.findIndex((item) => item.id === id);
   const next = index + direction;
   if (index < 0 || next < 0 || next >= folders.length) return;
@@ -217,6 +258,47 @@ export async function deleteFolder(id: number) {
     moved.forEach((deck, index) => place.run(end + index, deck.id, userId));
     db.prepare(`DELETE FROM folders WHERE id = ? AND user_id = ?`).run(id, userId);
   })();
+}
+
+export async function archiveDeck(id: number) {
+  const userId = await requireUserId();
+  await requireDeck(id);
+  getDb()
+    .prepare(`UPDATE decks SET archived_at = ? WHERE id = ? AND user_id = ? AND archived_at IS NULL`)
+    .run(new Date().toISOString(), id, userId);
+}
+
+export async function restoreDeck(id: number) {
+  const userId = await requireUserId();
+  const deck = await requireDeck(id);
+  const db = getDb();
+  const folderArchived = deck.folder_id != null && deck.folder_archived_at != null;
+  const folderId = folderArchived ? null : deck.folder_id;
+  db.prepare(`UPDATE decks SET archived_at = NULL, folder_id = ?, position = ? WHERE id = ? AND user_id = ?`).run(
+    folderId,
+    nextDeckPosition(db, userId, folderId),
+    id,
+    userId,
+  );
+}
+
+export async function archiveFolder(id: number) {
+  const userId = await requireUserId();
+  await requireFolder(id);
+  getDb()
+    .prepare(`UPDATE folders SET archived_at = ? WHERE id = ? AND user_id = ? AND archived_at IS NULL`)
+    .run(new Date().toISOString(), id, userId);
+}
+
+export async function restoreFolder(id: number) {
+  const userId = await requireUserId();
+  await requireFolder(id);
+  const db = getDb();
+  db.prepare(`UPDATE folders SET archived_at = NULL, position = ? WHERE id = ? AND user_id = ?`).run(
+    nextFolderPosition(db, userId),
+    id,
+    userId,
+  );
 }
 
 export async function createDeck(name: string, folderId: number | null) {
@@ -282,7 +364,7 @@ export async function shiftDeck(id: number, direction: -1 | 1) {
   if (deck.folder_id == null) throw new AppError("Колода не в папке");
   const db = getDb();
   const siblings = db
-    .prepare(`SELECT id FROM decks WHERE user_id = ? AND folder_id = ? ORDER BY position, id`)
+    .prepare(`SELECT id FROM decks WHERE user_id = ? AND folder_id = ? AND archived_at IS NULL ORDER BY position, id`)
     .all(userId, deck.folder_id) as { id: number }[];
   const index = siblings.findIndex((item) => item.id === id);
   const next = index + direction;
@@ -647,7 +729,7 @@ function listDue(
   const order = `ORDER BY CASE ${stateColumn} WHEN 1 THEN 0 WHEN 3 THEN 0 WHEN 2 THEN 1 ELSE 2 END, ${dueColumn}, c.id`;
   const deckScope = "deckId" in scope;
   const from = deckScope ? `FROM cards c` : `FROM cards c JOIN decks d ON d.id = c.deck_id`;
-  const scopeSql = deckScope ? `c.deck_id = ?` : `d.folder_id = ? AND d.user_id = ?`;
+  const scopeSql = deckScope ? `c.deck_id = ?` : `d.folder_id = ? AND d.user_id = ? AND d.archived_at IS NULL`;
   const statusSql = suspended ? `c.suspended = 1` : `c.suspended = 0 AND ${dueColumn} <= ?`;
   const tagSql =
     !suspended && tags.length > 0
@@ -735,7 +817,12 @@ export async function getDeckPage(deckId: number) {
     tags: tagMap.get(row.id) ?? [],
   }));
   return {
-    deck: { id: deck.id, name: deck.name, folderId: deck.folder_id },
+    deck: {
+      id: deck.id,
+      name: deck.name,
+      folderId: deck.folder_id,
+      archived: deck.archived_at != null || deck.folder_archived_at != null,
+    },
     fields,
     tags,
     cards,
@@ -791,7 +878,7 @@ export async function getReviewSession(deckId: number, tags: string[], suspended
 export async function getFolderReviewSession(folderId: number, mode: ReviewMode | null) {
   const userId = await requireUserId();
   const folder = getDb()
-    .prepare(`SELECT id, name FROM folders WHERE id = ? AND user_id = ?`)
+    .prepare(`SELECT id, name FROM folders WHERE id = ? AND user_id = ? AND archived_at IS NULL`)
     .get(folderId, userId) as FolderItem | undefined;
   if (!folder) return null;
   const cards = mode ? await loadSessionCards({ folderId: folder.id, userId }, [], false, mode) : [];
@@ -950,7 +1037,7 @@ export async function listActivities() {
       `${activitySelect}
        FROM activities
        WHERE user_id = ? AND deleted_at IS NULL
-       ORDER BY id DESC`,
+       ORDER BY position, id DESC`,
     )
     .all(userId) as ActivityRow[];
   return rows.map(presentActivity);
@@ -959,10 +1046,33 @@ export async function listActivities() {
 export async function createActivity(name: string) {
   const userId = await requireUserId();
   const clean = cleanActivityName(name);
-  const result = getDb()
-    .prepare(`INSERT INTO activities (user_id, name, created_at) VALUES (?, ?, ?)`)
-    .run(userId, clean, new Date().toISOString());
+  const db = getDb();
+  const top = db
+    .prepare(`SELECT COALESCE(MIN(position), 0) AS pos FROM activities WHERE user_id = ? AND deleted_at IS NULL`)
+    .get(userId) as { pos: number };
+  const result = db
+    .prepare(`INSERT INTO activities (user_id, name, position, created_at) VALUES (?, ?, ?, ?)`)
+    .run(userId, clean, Number(top.pos) - 1, new Date().toISOString());
   return { id: Number(result.lastInsertRowid), name: clean, goal: null };
+}
+
+export async function shiftActivity(id: number, direction: -1 | 1) {
+  const userId = await requireUserId();
+  const db = getDb();
+  const activities = db
+    .prepare(`SELECT id FROM activities WHERE user_id = ? AND deleted_at IS NULL ORDER BY position, id DESC`)
+    .all(userId) as { id: number }[];
+  const index = activities.findIndex((item) => item.id === id);
+  const next = index + direction;
+  if (index < 0 || next < 0 || next >= activities.length) return;
+  const ids = activities.map((item) => item.id);
+  const swapped = ids[index];
+  ids[index] = ids[next];
+  ids[next] = swapped;
+  const update = db.prepare(`UPDATE activities SET position = ? WHERE id = ? AND user_id = ?`);
+  db.transaction(() => {
+    ids.forEach((activityId, position) => update.run(position, activityId, userId));
+  })();
 }
 
 export async function updateActivity(id: number, name: string, goal: ActivityGoal | null) {
@@ -1034,7 +1144,7 @@ export async function activityGoalHistory() {
               goal_min_seconds AS goalMin, goal_target_seconds AS goalTarget, goal_max_seconds AS goalMax
        FROM activities
        WHERE user_id = ? AND goal_min_seconds IS NOT NULL AND goal_target_seconds IS NOT NULL AND goal_max_seconds IS NOT NULL
-       ORDER BY id DESC`,
+       ORDER BY position, id DESC`,
     )
     .all(userId) as {
     id: number;

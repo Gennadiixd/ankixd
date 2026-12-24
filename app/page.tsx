@@ -3,6 +3,7 @@ import { connection } from "next/server";
 import { Suspense } from "react";
 import Loading from "@/app/loading";
 import { ChevronDown, ChevronUp, Layers, Play } from "lucide-react";
+import { ArchiveFolderButton } from "@/components/archive-folder-button";
 import { ConfirmForm } from "@/components/confirm-form";
 import { DeckMenu } from "@/components/deck-menu";
 import { FolderSection } from "@/components/folder-section";
@@ -107,6 +108,7 @@ async function HomeBody({
                 >
                   <Play />
                 </Link>
+                <ArchiveFolderButton id={folder.id} name={folder.name} />
                 <RenameFolderDialog id={folder.id} name={folder.name} />
                 <ConfirmForm
                   action={deleteFolder}

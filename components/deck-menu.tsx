@@ -8,7 +8,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } fr
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { deleteDeck, moveDeck, renameDeck } from "@/lib/actions";
+import { archiveDeck, deleteDeck, moveDeck, renameDeck, restoreDeck } from "@/lib/actions";
 import type { FieldItem } from "@/lib/repo";
 import { cn } from "@/lib/utils";
 
@@ -23,7 +23,7 @@ export function DeckMenu({
   fields,
   returnTo,
 }: {
-  deck: { id: number; name: string; folderId: number | null };
+  deck: { id: number; name: string; folderId: number | null; archived?: boolean };
   folders: { id: number; name: string }[];
   fields: FieldItem[];
   returnTo: string;
@@ -84,6 +84,17 @@ export function DeckMenu({
               <Menu.LinkItem className={itemClass} href={`/api/decks/${deck.id}/export`} download>
                 Экспорт XML
               </Menu.LinkItem>
+              <Menu.Item
+                className={itemClass}
+                onClick={() => {
+                  const data = new FormData();
+                  data.set("deckId", String(deck.id));
+                  data.set("returnTo", returnTo);
+                  void (deck.archived ? restoreDeck(data) : archiveDeck(data));
+                }}
+              >
+                {deck.archived ? "Вернуть из архива" : "В архив"}
+              </Menu.Item>
               <Menu.Item
                 className={cn(itemClass, "text-destructive data-highlighted:bg-destructive/10")}
                 onClick={() => {

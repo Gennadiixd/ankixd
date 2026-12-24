@@ -2,13 +2,13 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronUp, Pencil, Plus, Trash2 } from "lucide-react";
 import { TimerStarts } from "@/components/timer-starts";
 import { PageHeader, Shell } from "@/components/shell";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { createActivity, deleteActivity, loadActivityWeek, logActivityTime, updateActivity } from "@/lib/actions";
+import { createActivity, deleteActivity, loadActivityWeek, logActivityTime, shiftActivity, updateActivity } from "@/lib/actions";
 import { endedAtOnLocalDate, localDateInput } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -289,6 +289,29 @@ export function ActivityBoard({ initialActivities }: { initialActivities: Activi
     }
   }
 
+  async function move(id: number, direction: -1 | 1) {
+    if (pending) return;
+    const index = activities.findIndex((item) => item.id === id);
+    const next = index + direction;
+    if (index < 0 || next < 0 || next >= activities.length) return;
+    setPending(true);
+    setError(null);
+    try {
+      await shiftActivity(id, direction);
+      setActivities((items) => {
+        const copy = items.slice();
+        const swapped = copy[index];
+        copy[index] = copy[next];
+        copy[next] = swapped;
+        return copy;
+      });
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Не удалось изменить порядок");
+    } finally {
+      setPending(false);
+    }
+  }
+
   async function remove(activity: ActivityItem) {
     if (pending) return;
     if (!window.confirm(`Удалить активность «${activity.name}»? Записи времени останутся в статистике.`)) return;
@@ -351,7 +374,7 @@ export function ActivityBoard({ initialActivities }: { initialActivities: Activi
       {error ? <p className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p> : null}
       {activities.length === 0 ? <p className="text-sm text-muted-foreground">Пока нет активностей.</p> : null}
       <div className="flex flex-col gap-2">
-        {activities.map((activity) =>
+        {activities.map((activity, index) =>
           editing?.id === activity.id ? (
             <form key={activity.id} className="flex flex-col gap-2 rounded-xl bg-card p-3 ring-1 ring-foreground/10" onSubmit={(event) => void save(event)}>
               <Input
@@ -427,6 +450,32 @@ export function ActivityBoard({ initialActivities }: { initialActivities: Activi
                   </>
                 ) : null}
               </button>
+              {activities.length > 1 ? (
+                <div className="flex flex-col">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={pending || index === 0}
+                    aria-label="Выше"
+                    title="Выше"
+                    onClick={() => void move(activity.id, -1)}
+                  >
+                    <ChevronUp />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    disabled={pending || index === activities.length - 1}
+                    aria-label="Ниже"
+                    title="Ниже"
+                    onClick={() => void move(activity.id, 1)}
+                  >
+                    <ChevronDown />
+                  </Button>
+                </div>
+              ) : null}
               <Button
                 type="button"
                 variant="ghost"

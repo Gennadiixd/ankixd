@@ -28,6 +28,7 @@ function migrate(db: Database.Database) {
       user_id INTEGER NOT NULL REFERENCES users(id),
       name TEXT NOT NULL,
       position INTEGER NOT NULL DEFAULT 0,
+      archived_at TEXT,
       created_at TEXT NOT NULL
     );
 
@@ -36,6 +37,7 @@ function migrate(db: Database.Database) {
       user_id INTEGER NOT NULL REFERENCES users(id),
       folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL,
       name TEXT NOT NULL,
+      archived_at TEXT,
       created_at TEXT NOT NULL
     );
 
@@ -146,6 +148,7 @@ function migrate(db: Database.Database) {
       UPDATE folders SET position = (SELECT pos FROM ordered WHERE ordered.id = folders.id)
     `);
   }
+  if (!folderColumns.has("archived_at")) db.exec(`ALTER TABLE folders ADD COLUMN archived_at TEXT`);
   const deckColumns = new Set(
     (db.prepare(`PRAGMA table_info(decks)`).all() as { name: string }[]).map((column) => column.name),
   );
@@ -159,12 +162,14 @@ function migrate(db: Database.Database) {
       UPDATE decks SET position = (SELECT pos FROM ordered WHERE ordered.id = decks.id)
     `);
   }
+  if (!deckColumns.has("archived_at")) db.exec(`ALTER TABLE decks ADD COLUMN archived_at TEXT`);
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_name ON users(name COLLATE NOCASE)`);
   db.exec(`
     CREATE TABLE IF NOT EXISTS activities (
       id INTEGER PRIMARY KEY,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       name TEXT NOT NULL,
+      position INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       deleted_at TEXT,
       goal_min_seconds INTEGER,
@@ -197,4 +202,14 @@ function migrate(db: Database.Database) {
   if (!activityColumns.has("goal_min_seconds")) db.exec(`ALTER TABLE activities ADD COLUMN goal_min_seconds INTEGER`);
   if (!activityColumns.has("goal_target_seconds")) db.exec(`ALTER TABLE activities ADD COLUMN goal_target_seconds INTEGER`);
   if (!activityColumns.has("goal_max_seconds")) db.exec(`ALTER TABLE activities ADD COLUMN goal_max_seconds INTEGER`);
+  if (!activityColumns.has("position")) {
+    db.exec(`ALTER TABLE activities ADD COLUMN position INTEGER NOT NULL DEFAULT 0`);
+    db.exec(`
+      WITH ordered AS (
+        SELECT id, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY id DESC) - 1 AS pos
+        FROM activities
+      )
+      UPDATE activities SET position = (SELECT pos FROM ordered WHERE ordered.id = activities.id)
+    `);
+  }
 }

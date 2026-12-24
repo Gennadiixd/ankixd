@@ -64,6 +64,56 @@ export async function renameFolder(formData: FormData) {
   redirect("/");
 }
 
+function refreshArchive() {
+  revalidatePath("/");
+  revalidatePath("/archive");
+}
+
+export async function archiveDeck(formData: FormData) {
+  const deckId = requiredId(formData, "deckId");
+  const back = deckReturnPath(formData, deckId);
+  try {
+    await repo.archiveDeck(deckId);
+  } catch (error) {
+    fail(back, error);
+  }
+  refreshArchive();
+  revalidatePath(`/decks/${deckId}`);
+  redirect(back === `/decks/${deckId}` ? "/" : back);
+}
+
+export async function restoreDeck(formData: FormData) {
+  const deckId = requiredId(formData, "deckId");
+  try {
+    await repo.restoreDeck(deckId);
+  } catch (error) {
+    fail("/archive", error);
+  }
+  refreshArchive();
+  revalidatePath(`/decks/${deckId}`);
+  redirect("/archive");
+}
+
+export async function archiveFolder(formData: FormData) {
+  try {
+    await repo.archiveFolder(requiredId(formData, "id"));
+  } catch (error) {
+    fail("/", error);
+  }
+  refreshArchive();
+  redirect("/");
+}
+
+export async function restoreFolder(formData: FormData) {
+  try {
+    await repo.restoreFolder(requiredId(formData, "id"));
+  } catch (error) {
+    fail("/archive", error);
+  }
+  refreshArchive();
+  redirect("/archive");
+}
+
 export async function deleteFolder(formData: FormData) {
   try {
     await repo.deleteFolder(requiredId(formData, "id"));
@@ -309,6 +359,11 @@ export async function loadActivityWeek(from: string, to: string) {
 
 export async function deleteActivity(id: number) {
   await repo.deleteActivity(id);
+  refreshActivities();
+}
+
+export async function shiftActivity(id: number, direction: -1 | 1) {
+  await repo.shiftActivity(id, direction);
   refreshActivities();
 }
 

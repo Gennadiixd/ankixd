@@ -51,6 +51,7 @@ async function DeckBody({
         hint={`к сроку ${dueCount} · новых ${newCount} · всего ${cards.length}`}
         action={<DeckMenu deck={deck} folders={folders} fields={fields} returnTo={`/decks/${deck.id}`} />}
       />
+      {deck.archived ? <p className="text-sm text-muted-foreground">Колода в архиве.</p> : null}
       <FormError message={error} />
 
       <div className="flex flex-col gap-2">
