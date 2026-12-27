@@ -334,7 +334,7 @@ export function ActivityBoard({ initialActivities }: { initialActivities: Activi
         showRunningTitle
         back={{ onBack: () => setOpen(null) }}
         onRecord={async (elapsedMs) => {
-          const seconds = Math.round(elapsedMs / 1000);
+          const seconds = Math.min(24 * 60 * 60, Math.round(elapsedMs / 1000));
           if (seconds < 1) return;
           await logActivityTime(open.id, seconds);
           setWeek((current) => {

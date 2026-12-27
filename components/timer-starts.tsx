@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { Play, Plus } from "lucide-react";
 import { BlackStage } from "@/components/black-stage";
+import { CountUpTimer } from "@/components/count-up-timer";
 import { CountdownTimer } from "@/components/countdown-timer";
 import { cn } from "@/lib/utils";
 
@@ -25,11 +26,28 @@ export function TimerStarts({
 }) {
   const [custom, setCustom] = useState("");
   const [customOpen, setCustomOpen] = useState(false);
-  const [active, setActive] = useState<{ minutes: number; id: string } | null>(null);
+  const [active, setActive] = useState<{ kind: "down"; minutes: number; id: string } | { kind: "up"; id: string } | null>(null);
 
   function start(minutes: number) {
     setCustomOpen(false);
-    setActive({ minutes, id: String(Date.now()) });
+    setActive({ kind: "down", minutes, id: String(Date.now()) });
+  }
+
+  function startUp() {
+    setCustomOpen(false);
+    setActive({ kind: "up", id: String(Date.now()) });
+  }
+
+  if (active?.kind === "up") {
+    return (
+      <CountUpTimer
+        key={active.id}
+        start={active.id}
+        title={showRunningTitle ? title : "Прямой таймер"}
+        onRecord={onRecord}
+        onStop={() => setActive(null)}
+      />
+    );
   }
 
   if (active) {
@@ -60,6 +78,20 @@ export function TimerStarts({
           </button>
         )}
         <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+        <button
+          type="button"
+          className="flex h-14 cursor-pointer items-center justify-between rounded-xl border border-white/15 px-4 hover:bg-white/10"
+          aria-label="Старт прямого таймера"
+          onClick={startUp}
+        >
+          <span className="text-left">
+            <span className="block text-base font-medium">Прямой таймер</span>
+            <span className="block text-xs text-white/50">Счётчик времени</span>
+          </span>
+          <span className={playClass} aria-hidden>
+            <Play className="size-4 fill-current" />
+          </span>
+        </button>
         <div className="grid grid-cols-4 gap-2">
           {PRESETS.map((minutes) => (
             <div key={minutes} className="flex flex-col items-center gap-3 rounded-xl border border-white/15 px-2 py-3">

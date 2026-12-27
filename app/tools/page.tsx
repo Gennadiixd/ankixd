@@ -26,7 +26,7 @@ async function ToolsBody() {
         <Timer className="size-5 shrink-0 text-muted-foreground" aria-hidden />
         <span>
           <span className="block font-medium">Таймеры</span>
-          <span className="mt-0.5 block text-sm text-muted-foreground">10, 20, 25, 45 минут или своё время</span>
+          <span className="mt-0.5 block text-sm text-muted-foreground">Прямой таймер, 10, 20, 25, 45 минут или своё время</span>
         </span>
       </Link>
       </div>
