@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { Popover } from "@base-ui/react/popover";
 import { Activity, Archive, Wrench } from "lucide-react";
 import { useBackHref } from "@/components/back-nav";
@@ -11,16 +11,28 @@ import { cn } from "@/lib/utils";
 
 export function TopBar({ name }: { name: string }) {
   const pathname = usePathname();
+  const searchParams = useSearchParams();
   const override = useBackHref();
   if (pathname.startsWith("/tools/timers")) return null;
   const back = override.href ?? backHref(pathname);
+  const deckReviewing = /^\/decks\/\d+\/review$/.test(pathname) && Boolean(searchParams.get("dir"));
+  const finish = override.finish ?? (deckReviewing ? { run: () => {}, disabled: true } : null);
 
   return (
     <>
       <div className="h-[calc(2.25rem+env(safe-area-inset-top))]" />
       <div className="fixed inset-x-0 top-0 z-50 pt-[env(safe-area-inset-top)]">
         <div className="mx-auto flex w-full max-w-lg items-center justify-between gap-2 bg-background/90 px-2 py-1 backdrop-blur-sm">
-          {back ? (
+          {finish ? (
+            <button
+              type="button"
+              className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "px-2")}
+              disabled={finish.disabled}
+              onClick={finish.run}
+            >
+              Закончить
+            </button>
+          ) : back ? (
             <Link href={back} className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "px-2")}>
               Назад
             </Link>

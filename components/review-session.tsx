@@ -206,14 +206,29 @@ export function ReviewSession({
   const elapsedRef = useRef(0);
   const logged = useRef(false);
   const progressKey = mode ? reviewProgressKey(activityScope, deckId, mode, suspended, tagsQuery) : null;
-  const setBackHref = useBackHref().setHref;
+  const { setHref: setBackHref, setFinish } = useBackHref();
   const reviewFinished = mode !== null && queue.length === 0 && deferred.length === 0;
+  const finishStudyRef = useRef<(href: string) => Promise<void>>(async () => {});
 
   useEffect(() => {
     if (activityScope !== "deck") return;
     setBackHref(reviewFinished ? "/" : null);
     return () => setBackHref(null);
   }, [activityScope, reviewFinished, setBackHref]);
+
+  useEffect(() => {
+    if (activityScope !== "deck" || mode === null) {
+      setFinish(null);
+      return;
+    }
+    setFinish({
+      disabled: finishing,
+      run: () => {
+        void finishStudyRef.current("/");
+      },
+    });
+    return () => setFinish(null);
+  }, [activityScope, finishing, mode, setFinish]);
 
   useEffect(() => {
     if (!progressKey) {
@@ -456,6 +471,7 @@ export function ReviewSession({
       setFinishing(false);
     }
   }
+  finishStudyRef.current = finishStudy;
 
   function shuffleQueue() {
     setRevealed(false);
@@ -483,10 +499,17 @@ export function ReviewSession({
     <div className="mx-auto flex min-h-full w-full max-w-lg flex-col gap-5 px-4 py-6">
       <header className="flex items-start justify-between gap-3">
         <div>
-          <Link href={titleHref} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
-            <Layers className="size-4 shrink-0" aria-hidden />
-            {deckName}
-          </Link>
+          {activityScope === "deck" && mode !== null ? (
+            <p className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+              <Layers className="size-4 shrink-0" aria-hidden />
+              {deckName}
+            </p>
+          ) : (
+            <Link href={titleHref} className="inline-flex items-center gap-1.5 text-sm text-muted-foreground">
+              <Layers className="size-4 shrink-0" aria-hidden />
+              {deckName}
+            </Link>
+          )}
           <div className="mt-1 text-sm">
             {mode === null ? (
               "Выберите порядок"
@@ -510,7 +533,7 @@ export function ReviewSession({
             )}
           </div>
         </div>
-        {current ? (
+        {current && activityScope !== "deck" ? (
           <button
             type="button"
             className={cn(buttonVariants({ variant: "outline" }), "h-9 shrink-0")}

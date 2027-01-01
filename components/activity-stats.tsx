@@ -70,6 +70,7 @@ function periodSummary(report: Report, history: GoalHistory, period: Period, ran
   }
   for (const activity of history.activities) {
     const seconds = sumLogs(history.logs, activity.id, from, to);
+    if (activity.deleted && seconds === 0) continue;
     let goal: string;
     if (period === "month") {
       const hits = weekHits(history.logs, activity, from, to);
@@ -120,6 +121,32 @@ function periodRange(period: Period, now = new Date()) {
   if (period === "week") to.setDate(to.getDate() + 7);
   if (period === "month") to.setMonth(to.getMonth() + 1);
   return { from: from.toISOString(), to: to.toISOString(), label: rangeLabel(period, from, to) };
+}
+
+function monthValue(date: Date) {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}`;
+}
+
+function monthDate(value: string) {
+  const match = /^(\d{4})-(\d{2})$/.exec(value);
+  if (!match) return startOfDay(new Date());
+  return new Date(Number(match[1]), Number(match[2]) - 1, 1);
+}
+
+function monthOptions(logs: { endedAt: string }[] | undefined, now = new Date()) {
+  const end = new Date(now.getFullYear(), now.getMonth(), 1);
+  let start = new Date(end);
+  if (logs && logs.length > 0) {
+    const first = new Date(Math.min(...logs.map((log) => new Date(log.endedAt).getTime())));
+    start = new Date(first.getFullYear(), first.getMonth(), 1);
+  }
+  const label = new Intl.DateTimeFormat("ru", { month: "long", year: "numeric" });
+  const options: { value: string; label: string }[] = [];
+  for (let cursor = new Date(end); cursor.getTime() >= start.getTime(); cursor.setMonth(cursor.getMonth() - 1)) {
+    options.push({ value: monthValue(cursor), label: label.format(cursor) });
+  }
+  return options;
 }
 
 function rangeLabel(period: Period, from: Date, to: Date) {
@@ -199,13 +226,15 @@ function collapsedRows(logs: Report["logs"], period: Period, range: { from: stri
 
 export function ActivityStats() {
   const [period, setPeriod] = useState<Period>("day");
+  const [month, setMonth] = useState(() => monthValue(new Date()));
   const [report, setReport] = useState<Report | null>(null);
   const [history, setHistory] = useState<GoalHistory | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [editing, setEditing] = useState<{ id: number; minutes: string; endedAt: string } | null>(null);
   const [adding, setAdding] = useState<{ id: number; name: string; minutes: string; date: string } | null>(null);
-  const range = periodRange(period);
+  const range = periodRange(period, period === "month" ? monthDate(month) : new Date());
+  const months = monthOptions(history?.logs);
   const summary = report && history ? periodSummary(report, history, period, range) : null;
 
   useEffect(() => {
@@ -326,7 +355,22 @@ export function ActivityStats() {
           </button>
         ))}
       </div>
-      <p className="text-sm text-muted-foreground">{range.label}</p>
+      {period === "month" ? (
+        <select
+          aria-label="Месяц"
+          className="h-10 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+          value={months.some((item) => item.value === month) ? month : (months[0]?.value ?? month)}
+          onChange={(event) => setMonth(event.target.value)}
+        >
+          {months.map((item) => (
+            <option key={item.value} value={item.value}>
+              {item.label}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <p className="text-sm text-muted-foreground">{range.label}</p>
+      )}
       {error ? <p className="rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p> : null}
       {summary ? <PeriodSummary summary={summary} onAdd={(id, name) => setAdding({ id, name, minutes: "", date: localDateInput() })} /> : null}
       {report && report.totals.length === 0 ? <p className="text-sm text-muted-foreground">За этот период записей нет.</p> : null}
@@ -465,7 +509,7 @@ function PeriodSummary({
   summary: { total: number; rows: { id: number; name: string; deleted: boolean; seconds: number; goal: string | null }[] };
   onAdd: (id: number, name: string) => void;
 }) {
-  const idle = summary.rows.filter((item) => item.seconds === 0 && item.goal);
+  const idle = summary.rows.filter((item) => item.seconds === 0 && item.goal && !item.deleted);
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-baseline justify-between gap-3 rounded-xl bg-card px-4 py-3 ring-1 ring-foreground/10">
